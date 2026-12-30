@@ -1,4 +1,5 @@
 """Troubleshooting: every verdict on made-up facts, the texts of every finding, and a read-only run on this PC."""
+import contextlib
 import ctypes
 import datetime
 import json
@@ -1659,12 +1660,36 @@ class LiveReadings(unittest.TestCase):
             self.assertTrue(route["router"] is None or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", route["router"]), route)
             self.assertTrue(route["kind"] and route["name"], route)
         found = diagnostics.connection(rounds=1)
-        self.assertEqual(set(found), {"gateway", "tunnel", "wireless", "targets", "dns_ms", "wifi"})
+        self.assertEqual(set(found) - {"reachable"}, {"gateway", "tunnel", "wireless", "targets", "dns_ms", "wifi"})
+        silent = found["targets"] and all(found["targets"][h] is None or found["targets"][h]["lost"] == 100
+                                          for h in diagnostics.INTERNET_HOSTS)
+        self.assertEqual("reachable" in found, bool(silent), "GitHub's runners let no pings out, for one")
         self.assertEqual(bool(found["targets"]), bool(route))
         if found["gateway"]:
             self.assertEqual(found["targets"][found["gateway"]]["sent"], 1)
             self.assertTrue(found["wifi"] is None or 0 <= found["wifi"] <= 100)
         self.assertIsInstance(diagnostics.dns_time(), (int, type(None)))
+
+    def test_a_network_that_lets_no_pings_out(self):
+        route = {"router": "192.168.1.1", "kind": 6, "tunnel": False, "name": "Realtek PCIe GbE"}
+        tried = []
+
+        def connect(address, timeout):
+            tried.append(address)
+            if len(tried) == 1 or not answers:
+                raise TimeoutError()
+            return contextlib.nullcontext()
+
+        for answers in (True, False):
+            tried.clear()
+            with mock.patch.object(diagnostics, "internet_route", lambda: route), \
+                    mock.patch.object(diagnostics, "dns_time", lambda: 5), \
+                    mock.patch.object(diagnostics, "wifi_signal", return_value=None), \
+                    mock.patch.object(diagnostics, "ping_many", lambda targets, rounds: {
+                        t: [1 if t == "192.168.1.1" else None] for t in targets}), \
+                    mock.patch.object(diagnostics.socket, "create_connection", connect):
+                self.assertIs(diagnostics.connection(1)["reachable"], answers)
+            self.assertEqual(tried, [("1.1.1.1", 443), ("8.8.8.8", 443)])
 
     def test_the_way_to_the_internet(self):
         cases = [  # route, whether netsh is asked, the router pinged, wireless
