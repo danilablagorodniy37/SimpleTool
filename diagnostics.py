@@ -18,6 +18,7 @@ import os
 import random
 import re
 import socket
+import stat
 import struct
 import subprocess
 import threading
@@ -27,11 +28,14 @@ import winreg
 import xml.etree.ElementTree as ElementTree
 from ctypes import wintypes
 
+import advisories
+import components
 import engine
 import limiter
 import programs
 import services
 import sysinfo
+import uninstaller
 
 GROUPS = ["performance", "storage", "stability", "security", "live"]
 # The steps of the scan screen: the four groups of quick checks, then the three parts of the live tests
@@ -42,10 +46,11 @@ CHECKS = [
     ("kernel_memory", "performance"), ("pagefile", "performance"), ("cpu_load", "performance"),
     ("cpu_microcode", "performance"), ("x3d_cores", "performance"), ("power_plan", "performance"),
     ("graphics_driver", "performance"), ("display_output", "performance"), ("gpu_link", "performance"),
-    ("gpu_preference", "performance"), ("refresh_rate", "performance"), ("video_memory", "performance"),
+    ("gpu_preference", "performance"), ("resizable_bar", "performance"), ("gpu_scheduling", "performance"),
+    ("refresh_rate", "performance"), ("video_memory", "performance"),
     ("startup_apps", "performance"), ("boot_time", "performance"),
     ("rgb_software", "performance"), ("conflicting_software", "performance"), ("game_dvr", "performance"),
-    ("xbox_network", "performance"), ("boot_options", "performance"),
+    ("xbox_network", "performance"), ("link_speed", "performance"), ("boot_options", "performance"),
     ("throttling", "performance"), ("uptime", "performance"),
     ("disk_space", "storage"), ("disk_health", "storage"), ("system_drive", "storage"), ("drive_link", "storage"),
     ("disk_errors", "storage"), ("volume_health", "storage"), ("temp_files", "storage"),
@@ -54,11 +59,12 @@ CHECKS = [
     ("memory_test", "stability"), ("devices", "stability"), ("services", "stability"),
     ("core_services", "stability"), ("app_platform", "stability"), ("system_files", "stability"),
     ("recovery_env", "stability"), ("wmi_health", "stability"), ("time_sync", "stability"), ("vc_runtime", "stability"),
+    ("missing_components", "stability"), ("environment", "stability"),
     ("media_pack", "stability"), ("battery", "stability"),
     ("antivirus", "security"), ("defender", "security"), ("security_settings", "security"),
     ("blocked_tools", "security"), ("memory_integrity", "security"),
     ("secure_boot", "security"), ("windows_update", "security"), ("pending_restart", "security"),
-    ("windows_support", "security"), ("network", "security"), ("network_exposure", "security"),
+    ("windows_support", "security"), ("vulnerable_programs", "security"), ("ended_programs", "security"), ("network", "security"), ("network_exposure", "security"),
     ("proxy", "security"), ("hosts", "security"), ("browser_policies", "security"), ("root_certificates", "security"),
     ("accounts", "security"), ("remote_tools", "security"), ("bitlocker", "security"),
     ("system_pauses", "live"), ("hung_programs", "live"), ("disk_latency", "live"), ("memory_live", "live"),
@@ -93,6 +99,10 @@ ACTIONS = {
     "optional_features": ("open", "ms-settings:optionalfeatures", None),
     "uac": ("open", "UserAccountControlSettings.exe", None),
     "recovery": ("open", "ms-settings:recovery", None),
+    "packages": ("page", "packages", "missing"),  # the Packages page of SimpleTool, and the view it shows
+    "updates": ("page", "packages", "updates"),
+    "space": ("page", "space", None),
+    "environment": ("open", "rundll32.exe", "sysdm.cpl,EditEnvironmentVariables"),
     "apps": ("page", "programs", None),  # SimpleTool's Programs page: the uninstaller and what it leaves
     "system_properties": ("open", "SystemPropertiesAdvanced.exe", None),
     "network_status": ("open", "ms-settings:network-status", None),
@@ -817,6 +827,172 @@ def pcie_width(instance):
             return None
         widths.append(value.value)
     return tuple(widths) if all(widths) else None
+
+
+class _MemoryRange(ctypes.Structure):  # MEM_DES and MEM_LARGE_DES have the same layout
+    _fields_ = [("count", wintypes.DWORD), ("kind", wintypes.DWORD), ("base", ctypes.c_uint64),
+                ("end", ctypes.c_uint64), ("flags", wintypes.DWORD), ("reserved", wintypes.DWORD)]
+
+
+def memory_window(instance):
+    """The largest piece of a device's memory the processor sees at once, in bytes, or None. With Resizable BAR on
+    a graphics card shows all of its memory, without it 256 MB."""
+    cfgmgr = _cfgmgr()
+    node = _devnode(cfgmgr, instance)
+    if node is None:
+        return None
+    handle = ctypes.POINTER(ctypes.c_size_t)
+    cfgmgr.CM_Get_First_Log_Conf.argtypes = [handle, wintypes.DWORD, wintypes.ULONG]
+    cfgmgr.CM_Get_Next_Res_Des.argtypes = [handle, ctypes.c_size_t, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
+                                           wintypes.ULONG]
+    cfgmgr.CM_Get_Res_Des_Data.argtypes = [ctypes.c_size_t, ctypes.c_void_p, wintypes.ULONG, wintypes.ULONG]
+    cfgmgr.CM_Free_Res_Des_Handle.argtypes = cfgmgr.CM_Free_Log_Conf_Handle.argtypes = [ctypes.c_size_t]
+    config = ctypes.c_size_t()
+    if cfgmgr.CM_Get_First_Log_Conf(ctypes.byref(config), node, 2):  # ALLOC_LOG_CONF: what the device uses now
+        return None
+    largest, current, handles = 0, config.value, []
+    while len(handles) < 64:
+        following, kind = ctypes.c_size_t(), wintypes.ULONG()
+        if cfgmgr.CM_Get_Next_Res_Des(ctypes.byref(following), current, 0, ctypes.byref(kind), 0):  # ResType_All
+            break
+        current = following.value
+        handles.append(current)
+        if kind.value in (1, 7):  # ResType_Mem, ResType_MemLarge
+            buffer = ctypes.create_string_buffer(256)
+            if not cfgmgr.CM_Get_Res_Des_Data(current, buffer, len(buffer), 0):
+                window = _MemoryRange.from_buffer(buffer)
+                if window.end > window.base:
+                    largest = max(largest, window.end - window.base + 1)
+    for item in handles:
+        cfgmgr.CM_Free_Res_Des_Handle(item)
+    cfgmgr.CM_Free_Log_Conf_Handle(config.value)
+    return largest or None
+
+
+class _Luid32(ctypes.Structure):
+    _fields_ = [("low", wintypes.DWORD), ("high", wintypes.LONG)]
+
+
+class _KernelAdapter(ctypes.Structure):  # D3DKMT_ADAPTERINFO
+    _fields_ = [("handle", wintypes.UINT), ("luid", _Luid32), ("sources", wintypes.ULONG), ("exact", wintypes.BOOL)]
+
+
+class _KernelAdapters(ctypes.Structure):  # D3DKMT_ENUMADAPTERS2
+    _fields_ = [("count", wintypes.ULONG), ("adapters", ctypes.POINTER(_KernelAdapter))]
+
+
+class _AdapterQuery(ctypes.Structure):  # D3DKMT_QUERYADAPTERINFO
+    _fields_ = [("handle", wintypes.UINT), ("kind", ctypes.c_int), ("data", ctypes.c_void_p), ("size", wintypes.UINT)]
+
+
+def gpu_scheduling():
+    """{adapter name: (supported, on)} of hardware-accelerated GPU scheduling, as the graphics kernel reports it. The
+    registry value HwSchMode is there only once somebody has changed the setting."""
+    gdi32 = ctypes.WinDLL("gdi32")
+    adapters = (_KernelAdapter * 32)()
+    listing = _KernelAdapters(32, adapters)
+    if gdi32.D3DKMTEnumAdapters2(ctypes.byref(listing)):
+        return None
+    found = {}
+    for adapter in adapters[:listing.count]:
+        names, caps = ctypes.create_unicode_buffer(4 * 260), wintypes.UINT()
+        # KMTQAITYPE_ADAPTERREGISTRYINFO (its first text is the adapter's name), KMTQAITYPE_WDDM_2_7_CAPS
+        by_name = _AdapterQuery(adapter.handle, 8, ctypes.cast(names, ctypes.c_void_p), ctypes.sizeof(names))
+        by_caps = _AdapterQuery(adapter.handle, 70, ctypes.cast(ctypes.byref(caps), ctypes.c_void_p), 4)
+        if not gdi32.D3DKMTQueryAdapterInfo(ctypes.byref(by_name)) and names.value \
+                and not gdi32.D3DKMTQueryAdapterInfo(ctypes.byref(by_caps)):
+            found[names.value] = (bool(caps.value & 1), bool(caps.value & 2))
+        gdi32.D3DKMTCloseAdapter(ctypes.byref(wintypes.UINT(adapter.handle)))
+    return found
+
+
+NETWORK_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}"
+
+
+def link_speeds():
+    """[{name, set, fastest}] of the wired network cards whose speed is set by hand instead of agreed with the router:
+    the names of the speed set and of the fastest one the card offers."""
+    found = []
+    for subkey in _subkeys(winreg.HKEY_LOCAL_MACHINE, NETWORK_CLASS):
+        path = rf"HKLM\{NETWORK_CLASS}\{subkey}"
+        value = _read(path, "*SpeedDuplex")
+        if not isinstance(value, str) or not value.isdigit() or int(value) == 0:
+            continue  # 0 is "Auto negotiation" with every driver (Microsoft's standard keyword)
+        names = {int(name): text for name, text in _values(winreg.HKEY_LOCAL_MACHINE, rf"{NETWORK_CLASS}\{subkey}"
+                                                           r"\Ndi\Params\*SpeedDuplex\enum")
+                 if name.isdigit() and isinstance(text, str)}
+        if int(value) in names:
+            found.append({"name": str(_read(path, "DriverDesc") or "?"), "value": int(value), "set": names[int(value)],
+                          "fastest": names[max(names)], "best": max(names)})
+    return found
+
+
+def _environment_key(user):
+    return (r"HKCU\Environment" if user else
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+
+
+def _folder_state(path):
+    """"missing", "file", "ok" or "unknown" (another computer, a drive that is not there, no access)."""
+    drive = os.path.splitdrive(path)[0]
+    if not drive or drive.startswith("\\\\") or not os.path.exists(drive + "\\"):
+        return "unknown"
+    try:
+        return "ok" if stat.S_ISDIR(os.stat(path).st_mode) else "file"
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except (OSError, ValueError):
+        return "unknown"
+
+
+def environment(names=None):
+    """The environment variables programs and command lines rely on: the folders of PATH, JAVA_HOME and the temporary
+    folders, as a program started now would get them."""
+    folders, seen = [], set()
+    # Node.js puts this folder into PATH and creates it only when the first global package is installed
+    npm = os.path.join(os.environ.get("APPDATA", ""), "npm").lower()
+    for user in (False, True):
+        # A variable inside PATH may hold several folders itself: it is filled in before the text is split
+        text = os.path.expandvars(str(_read(_environment_key(user), "Path") or ""))
+        for entry in text.split(";"):
+            folder = entry.strip().strip('"')
+            if not folder or folder.lower() == npm:
+                continue
+            norm = os.path.normcase(os.path.normpath(folder))
+            folders.append({"path": folder, "user": user, "again": norm in seen, "state": _folder_state(folder)})
+            seen.add(norm)
+    system = os.path.normcase(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"))
+    result = {"folders": folders, "system32": system in seen,
+              "length": sum(len(folder["path"]) + 1 for folder in folders),
+              "extensions": str(_read(_environment_key(False), "PATHEXT") or "").upper().split(";"), "temp": [], "java": None}
+    for name in ("TEMP", "TMP"):
+        folder = os.path.expandvars(str(_read(_environment_key(True), name) or ""))
+        if folder and _folder_state(folder) in ("missing", "file"):
+            result["temp"].append((name, folder))
+    home = _read(_environment_key(True), "JAVA_HOME") or _read(_environment_key(False), "JAVA_HOME")
+    if isinstance(home, str) and home.strip():
+        home = os.path.expandvars(home.strip().strip('"')).rstrip("\\")
+        first = next((folder["path"].rstrip("\\") for folder in folders if folder["state"] == "ok"
+                      and os.path.isfile(os.path.join(folder["path"], "java.exe"))), None)
+        result["java"] = {"home": home, "works": os.path.isfile(os.path.join(home, "bin", "java.exe")),
+                          "home_version": java_version(home),
+                          "path": first, "path_version": java_version(os.path.dirname(first)) if first else None}
+    return result
+
+
+def java_version(home):
+    """JAVA_VERSION of a Java folder's "release" file ("21.0.5"), or None: older Java and copies have none."""
+    try:
+        with open(os.path.join(home, "release"), encoding="utf-8", errors="replace") as f:
+            match = re.search(r'^JAVA_VERSION="?([^"\r\n]+)', f.read(16 * 1024), re.MULTILINE)
+    except OSError:
+        return None
+    return match.group(1) if match else None
+
+
+def program_versions():
+    """[(name, version)] of the installed programs, for the lists of vulnerable and abandoned versions."""
+    return [(program.name, program.version) for program in uninstaller.installed_programs()]
 
 
 def gpu_preferences():
@@ -3417,8 +3593,9 @@ def keep_awake(on):
     kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
 
 
-def gather(report=lambda step: None, api=None, live=True):
-    """Reads everything the checks need. report(step) is called as each step of STEPS is done. The live tests
+def gather(report=lambda step: None, api=None, live=True, component_folders=()):
+    """Reads everything the checks need. component_folders: folders the user added to the search for missing
+    components. report(step) is called as each step of STEPS is done. The live tests
     (live=False leaves them out) take about two minutes: the watch and the connection test side by
     side, then the drive's speed, then the processor under load, last so that its heat does not colour the
     watch."""
@@ -3454,6 +3631,9 @@ def gather(report=lambda step: None, api=None, live=True):
     read("startup_dead", startup_dead)
     read("startup_impact", startup_impact)
     read("software", software)
+    read("program_versions", program_versions)
+    read("gpu_scheduling", gpu_scheduling)
+    read("link_speeds", link_speeds)
     read("game_dvr", game_dvr)
     read("network_setup", network_setup)
     read("boot", boot_options)
@@ -3479,6 +3659,8 @@ def gather(report=lambda step: None, api=None, live=True):
     # health reports and links
     read("links", lambda: {v.get("name"): pcie_width(v["pnp"]) for v in facts.get("video") or []
                            if pci_vendor(v.get("pnp"))})
+    read("memory_windows", lambda: {v.get("name"): memory_window(v["pnp"]) for v in facts.get("video") or []
+                                    if pci_vendor(v.get("pnp"))})
     read("drive_health", lambda: drive_health(facts.get("disks") or []))
     read("drive_links", lambda: drive_links(facts.get("disks") or [], facts.get("disk_paths") or []))
     report("storage")
@@ -3492,6 +3674,8 @@ def gather(report=lambda step: None, api=None, live=True):
     read("live_kernel", live_kernel)
     read("kernel_dumps", kernel_dumps)
     read("vc_runtime", vc_runtime)
+    read("environment", environment)
+    read("components", lambda: components.scan(where=components.places(extra=component_folders)))
     report("stability")
     read("restart_pending", restart_pending)
     read("update_settings", update_settings)
@@ -3902,6 +4086,155 @@ def check_gpu_preference(facts):
     return Finding("gpu_preference", "info", "gpu_power_saving", {"n": len(programs)}, items, ["graphics_settings"])
 
 
+# Graphics cards that can show the processor all of their memory (Resizable BAR, Smart Access Memory)
+RESIZABLE_BAR = re.compile(r"\bRTX [345]0\d\d\b|\bRX (6[3-9]|7[4-9]|90)\d\d\b|\bArc\b.*\b[AB]\d{3}\b", re.IGNORECASE)
+ARC = re.compile(r"\bArc\b.*\b[AB]\d{3}\b", re.IGNORECASE)
+FRAME_GENERATION = re.compile(r"\bRTX [45]0\d\d\b", re.IGNORECASE)  # DLSS Frame Generation needs GPU scheduling
+
+
+def check_resizable_bar(facts):
+    windows = facts.get("memory_windows")
+    if windows is None:
+        return unknown("resizable_bar")
+    cards = {name: size for name, size in windows.items() if RESIZABLE_BAR.search(name or "") and size}
+    if not cards or _virtual(facts):
+        return None  # no card that can do it
+    items = [("item_memory_window", {"name": name, "size": Size(size)}) for name, size in cards.items()]
+    small = [name for name, size in cards.items() if size <= 256 * MB]
+    if not small:
+        return Finding("resizable_bar", "ok", "bar_on", {"name": next(iter(cards))}, items)
+    # Intel's own requirement for Arc; with the others games lose a few percent
+    severity = "warning" if any(ARC.search(name) for name in small) else "info"
+    return Finding("resizable_bar", severity, "bar_off", {"name": small[0]}, items)
+
+
+def check_gpu_scheduling(facts):
+    adapters = facts.get("gpu_scheduling")
+    if adapters is None:
+        return unknown("gpu_scheduling")
+    able = {name: on for name, (supported, on) in adapters.items() if supported}
+    if not able:
+        return None
+    off = [name for name, on in able.items() if not on]
+    if not off:
+        return Finding("gpu_scheduling", "ok", "scheduling_on", {"name": next(iter(able))}, actions=["graphics_settings"])
+    needed = next((name for name in off if FRAME_GENERATION.search(name)), None)
+    if needed:
+        return Finding("gpu_scheduling", "warning", "scheduling_needed", {"name": needed}, actions=["graphics_settings"])
+    return Finding("gpu_scheduling", "info", "scheduling_off", {"name": off[0]}, actions=["graphics_settings"])
+
+
+def check_link_speed(facts):
+    cards = facts.get("link_speeds")
+    if cards is None:
+        return unknown("link_speed")
+    if not cards:
+        return None  # every card agrees on its speed with the router: nothing to say
+    items = [("item_link_speed", {"name": card["name"], "set": card["set"], "fastest": card["fastest"]}) for card in cards]
+    slow = [card for card in cards if card["value"] < card["best"]]
+    card = (slow or cards)[0]
+    # Standard values: 1 to 4 are 10 and 100 Mb/s, 6 is a gigabit
+    severity = "warning" if card["value"] <= 5 and card["best"] > 5 else "info"
+    return Finding("link_speed", severity, "link_forced", {"name": card["name"], "set": card["set"]}, items, ["devices"])
+
+
+def check_missing_components(facts):
+    found = facts.get("components")
+    if found is None:
+        return unknown("missing_components")
+    params = {"files": found["files"], "programs": found["programs"]}
+    if not found["missing"]:
+        return Finding("missing_components", "ok", "components_ok", params, actions=["packages"])
+    items = []
+    for component in found["missing"]:
+        users = sorted(component.users)
+        items.append(("item_component", {"name": component.name, "program": users[0]}) if len(users) == 1 else
+                     ("item_component_more", {"name": component.name, "program": users[0], "n": len(users) - 1}))
+    return Finding("missing_components", "warning", "components_missing", {"n": len(items)}, items, ["packages"])
+
+
+PATH_LIMIT = 8191  # the longest line cmd.exe takes: with a longer PATH it finds no programs at all
+
+
+def check_environment(facts):
+    found = facts.get("environment")
+    if found is None:
+        return unknown("environment")
+    items, severity = [], "ok"
+
+    def add(worse, line, **params):
+        nonlocal severity
+        severity = _worse(severity, worse)
+        items.append((line, params))
+
+    if not found["system32"]:
+        add("problem", "item_path_system")
+    if ".EXE" not in found["extensions"]:
+        add("problem", "item_pathext")
+    for name, folder in found["temp"]:
+        add("problem", "item_temp_missing", name=name, path=folder)
+    if found["length"] > PATH_LIMIT:
+        add("warning", "item_path_long", n=found["length"], limit=PATH_LIMIT)
+    java = found["java"]
+    if java and not java["works"]:
+        add("warning", "item_java_missing", path=java["home"])
+    elif java and java["path_version"] and java["home_version"] and \
+            java["path_version"].split(".")[:1] != java["home_version"].split(".")[:1]:
+        add("info", "item_java_differs", path=java["path_version"], home=java["home_version"])
+    for folder in found["folders"]:
+        if folder["state"] in ("missing", "file") and not folder["again"]:
+            add("info", "item_path_missing" if folder["state"] == "missing" else "item_path_file", path=folder["path"])
+    count, again = len(items), sum(folder["again"] for folder in found["folders"])
+    if again and severity != "ok":
+        items.append(("item_path_again", {"n": again}))
+    if severity == "ok":
+        return Finding("environment", "ok", "environment_ok", {"n": len(found["folders"])})
+    line = {"problem": "environment_broken", "warning": "environment_wrong", "info": "environment_stale"}[severity]
+    return Finding("environment", severity, line, {"n": count}, items, ["environment"])
+
+
+def check_vulnerable_programs(facts):
+    versions = facts.get("program_versions")
+    if versions is None:
+        return unknown("vulnerable_programs")
+    items, attacked = [], 0
+    for name, version in versions:
+        hole = advisories.vulnerable(name, version)
+        if hole:
+            fixed, cve, used = hole
+            attacked += used
+            items.append(("item_vulnerable_attacked" if used else "item_vulnerable",
+                          {"name": name, "version": version, "fixed": fixed, "cve": cve}))
+    if not items:
+        return Finding("vulnerable_programs", "ok", "vulnerable_ok", actions=["updates"])
+    items.sort(key=lambda item: item[0] != "item_vulnerable_attacked")
+    if attacked:
+        name = items[0][1]["name"]
+        line, params = ("vulnerable_attacked_one", {"name": name}) if attacked == 1 else \
+            ("vulnerable_attacked", {"name": name, "n": attacked})
+        return Finding("vulnerable_programs", "problem", line, params, items, ["updates"])
+    return Finding("vulnerable_programs", "warning", "vulnerable_found", {"n": len(items)}, items, ["updates"])
+
+
+def check_ended_programs(facts):
+    versions = facts.get("program_versions")
+    if versions is None:
+        return unknown("ended_programs")
+    today = facts["now"].date()
+    found = sorted(((day, name) for name, version in versions
+                    for day in [advisories.ended(name, version, today)] if day))
+    items = [("item_ended", {"name": name, "date": day}) for day, name in found]
+    installed = (facts.get("components") or {}).get("installed", [])
+    for component in sorted(installed, key=lambda c: c.name):
+        if component.ended and component.ended < today:
+            users = sorted(component.users)
+            items.append(("item_ended_used", {"name": component.name, "date": component.ended, "program": users[0]})
+                         if users else ("item_ended", {"name": component.name, "date": component.ended}))
+    if not items:
+        return None
+    return Finding("ended_programs", "info", "ended_found", {"n": len(items)}, items, ["updates", "apps"])
+
+
 def check_refresh_rate(facts):
     screens = facts.get("displays")
     if screens is None:
@@ -4044,11 +4377,11 @@ def check_disk_space(facts):
     items = [("item_drive", {"drive": d["drive"], "free": Size(d["free"]), "total": Size(d["total"]),
                              "percent": _percent(d["free"], d["total"])}) for d in found]
     if worst == "ok":
-        return Finding("disk_space", "ok", "space_ok", {}, items, ["storage"])
+        return Finding("disk_space", "ok", "space_ok", {}, items, ["space", "storage"])
     d = min((d for d in found if d["drive"] in verdicts), key=lambda d: (SEVERITIES.index(verdicts[d["drive"]]),
                                                                         d["free"]))
     return Finding("disk_space", worst, "space_low", {"drive": d["drive"], "free": Size(d["free"]),
-                                                      "total": Size(d["total"])}, items, ["storage"])
+                                                      "total": Size(d["total"])}, items, ["space", "storage"])
 
 
 def _health(disk):

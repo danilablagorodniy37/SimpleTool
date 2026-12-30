@@ -23,8 +23,10 @@ import diagnostics
 import engine
 import i18n
 import limiter
+import packages_page
 import programs
 import services
+import space_page
 import startup
 import storeapps
 import terms
@@ -40,13 +42,13 @@ from theme import C, CATEGORY_COLORS, lerp, mix
 from widgets import (Animator, Card, CheckBox, Flow, GradientButton, Meter, Pill, ProgressBar, Ring, ScanRings,
                      Segmented, Spinner, Stepper, Toast, Toggle, descendants, ease_in_out, fade_in, round_points)
 
-VERSION = "0.16.1"
+VERSION = "0.17"
 SUPPORT_EMAIL = "service@blagotech.uk"  # bug reports and questions
 UPDATE_CHECK_EVERY = datetime.timedelta(days=1)  # the automatic check, unless turned off in Help
 UPDATE_LOOK_MS = 3 * 3600 * 1000  # how often it is looked at whether the check is due
 BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 ICON_PATH = os.path.join(BASE_DIR, "assets", "app.ico")
-PAGES = ["overview", "diagnostics"] + tweaks.CATEGORIES + ["programs", "startup", "memory", "snapshots"]
+PAGES = ["overview", "diagnostics"] + tweaks.CATEGORIES + ["programs", "packages", "startup", "space", "memory", "snapshots"]
 TRAY_OPEN, TRAY_LIMITER, TRAY_EXIT = 1, 2, 3  # tray icon menu items
 SELECTABLE = ("applied", "partial", "not_applied", "unknown")
 REVERTIBLE = ("applied", "partial", "unknown")
@@ -75,6 +77,8 @@ ICONS = {"overview": "", "privacy": "", "system": "", "explorer": ""
          "diagnostics": "", "speed": "", "drive": "", "bug": ""}
 ICONS["programs"] = ICONS["apps"]
 ICONS["startup"] = ""  # LightningBolt
+ICONS["packages"] = "\uE7B8"  # Package
+ICONS["space"] = ICONS["drive"]
 ICONS["taskbar"] = ""  # Task View
 ICONS["search"] = ""
 ICONS["star"] = ""  # FavoriteStarFill
@@ -204,7 +208,10 @@ def collect_scan(report=lambda step: None):
     return result
 
 
-class App:
+class App(packages_page.PackagesPage, space_page.SpacePage):
+    ICONS = ICONS  # for the pages in their own modules
+    log_error = staticmethod(log_error)
+
     def __init__(self, root, instance=None):
         self.root = root
         self.instance = instance  # tray.SingleInstance: starting SimpleTool again shows this window
@@ -278,6 +285,8 @@ class App:
         self.store_blocked = False  # SimpleTool runs as another account: the apps it would list are not the user's
         self.store_selected = set()  # keys of the Store apps ticked to be removed together
         self.store_icons = {}     # key of a Store app -> PhotoImage of its logo
+        self.init_packages()
+        self.init_space()
         # Tk objects may only be deleted from the window thread, but the cyclic garbage collector runs in whichever
         # thread is allocating memory, such as the limiter thread. So only poll() collects garbage
         gc.disable()
@@ -314,7 +323,8 @@ class App:
 
         def refresh(event):
             action = {"overview": self.rescan, "diagnostics": self.rescan_diagnostics,
-                      "programs": self.reload_program_list, "startup": lambda: self.load_startup(force=True)}
+                      "programs": self.reload_program_list, "startup": lambda: self.load_startup(force=True),
+                      "packages": self.reload_packages, "space": self.start_space}
             action.get(self.page, self.rescan)()
 
         def select_all(event):
@@ -381,6 +391,9 @@ class App:
         style.configure("Brand.Vertical.TScrollbar", troughcolor=C["bg"], background=C["raised"], bordercolor=C["bg"],
                         lightcolor=C["raised"], darkcolor=C["raised"], arrowsize=self.px(8), gripcount=0, relief="flat")
         style.map("Brand.Vertical.TScrollbar", background=[("pressed", C["primary"]), ("active", C["border_hover"])])
+
+    def save_settings(self):
+        save_settings(self.settings)
 
     def t(self, key, **kw):
         return i18n.TEXTS[self.lang]["ui"][key].format(**kw)
@@ -706,6 +719,11 @@ class App:
                                                     self.fonts["button"], self.scale, self.animator)
         self.program_clear_button = GradientButton(inner, self.t("clear"), self.clear_program_selection,
                                                    self.fonts["button"], self.scale, self.animator, primary=False)
+        # And on the Packages page on the ticked updates
+        self.updates_button = GradientButton(inner, self.t("upd_update_selected"), self.confirm_updates,
+                                             self.fonts["button"], self.scale, self.animator)
+        self.updates_clear_button = GradientButton(inner, self.t("clear"), self.clear_updates, self.fonts["button"],
+                                                   self.scale, self.animator, primary=False)
         self.spinner = Spinner(inner, px(18), self.scale)
         self.message_label = tk.Label(inner, font=self.fonts["body"], fg=C["muted"], bg=C["surface"], anchor="w",
                                       justify="left")
@@ -824,7 +842,8 @@ class App:
         # The footer message wraps instead of running under the buttons shown on this page; a page without them gives
         # the message the whole width
         shown = [b for b in (self.apply_button, self.revert_button, self.program_remove_button,
-                             self.program_clear_button) if b.winfo_manager()]
+                             self.program_clear_button, self.updates_button, self.updates_clear_button)
+                 if b.winfo_manager()]
         taken = sum(b.winfo_reqwidth() + self.px(10) for b in shown) + self.px(40)
         self.message_label.configure(wraplength=max(self.px(160), self.content_width - taken))
         self.layout_header()
@@ -901,13 +920,18 @@ class App:
         # Startup: how many programs start at sign-in, of all the entries
         self.nav["startup"]["count"].configure(
             text="{}/{}".format(*self.startup_counts()) if self.startup else "", fg=C["side_dim"])
+        # Packages: how many components programs lack
+        missing = len((self.found_components or {}).get("missing", []))
+        self.nav["packages"]["count"].configure(text=str(missing) if missing else "",
+                                                fg="#F0B783" if light else C["warn"])
+        own = ("memory", "diagnostics", "programs", "startup", "packages", "space")  # counted above
         if not self.scan:
             for page, widgets in self.nav.items():
-                if page not in ("memory", "diagnostics", "programs", "startup"):
+                if page not in own:
                     widgets["count"].configure(text="")
             return
         for page, widgets in self.nav.items():
-            if page in ("memory", "diagnostics", "programs", "startup"):
+            if page in own:
                 continue
             if page == "overview":
                 problems = sum(self.unknown_reasons().values())
@@ -978,11 +1002,24 @@ class App:
             if os.path.isdir(os.path.join(engine.data_dir(), "uninstalled")):
                 self.link(self.links, self.t("prog_saved"), self.open_saved_leftovers).pack(side="left",
                                                                                             padx=(0, self.px(16)))
+            self.link(self.links, self.t("act_updates"), lambda: self.open_tool("updates")).pack(
+                side="left", padx=(0, self.px(16)))
             self.link(self.links, self.t("prog_reload"), self.reload_program_list).pack(side="left")
         elif page == "startup":
             self.link(self.links, self.t("startup_settings"), lambda: self.shell_open("ms-settings:startupapps")).pack(
                 side="left", padx=(0, self.px(16)))
             self.link(self.links, self.t("prog_reload"), lambda: self.load_startup(force=True)).pack(side="left")
+        elif page == "packages":
+            if self.package_view == "missing":
+                self.link(self.links, self.t("comp_add_folder"), self.add_component_folder).pack(
+                    side="left", padx=(0, self.px(16)))
+            read = {"missing": self.found_components, "updates": self.updates, "windows": self.offers}
+            if read[self.package_view] is not None:
+                self.link(self.links, self.t("pkg_reload"), self.reload_packages).pack(side="left")
+        elif page == "space":
+            if self.space_drive in self.space_reports and not self.space_running:
+                self.link(self.links, self.t("space_start", drive=self.space_drive), self.start_space).pack(
+                    side="left")
         else:
             actions = [("select_all", self.select_all), ("clear", self.clear_selection)]
             if any(t.category == page and t.id in tweaks.RECOMMENDED for t in tweaks.TWEAKS):
@@ -1013,6 +1050,10 @@ class App:
             self.build_programs_page()
         elif page == "startup":
             self.build_startup_page()
+        elif page == "packages":
+            self.build_packages_page()
+        elif page == "space":
+            self.build_space_page()
         elif page == "search":
             self.build_search_page()
         else:
@@ -1496,6 +1537,8 @@ class App:
         """Opens what a finding suggests: a page of SimpleTool, a Windows settings page or a Windows tool."""
         kind, target, args = diagnostics.action_target(action)
         if kind == "page":
+            if target == "packages":
+                self.package_view = args or "missing"
             self.show_page(target)
             return
         if not self.shell_open(target, args):
@@ -1516,7 +1559,9 @@ class App:
         def step(group):
             self.jobs.put((self.on_diag_step, group))
 
-        self.run_job(lambda: diagnostics.evaluate(diagnostics.gather(step)), self.on_diag_done)
+        folders = self.component_folders()
+        self.run_job(lambda: diagnostics.evaluate(diagnostics.gather(step, component_folders=folders)),
+                     self.on_diag_done)
         self.update_footer()
 
     def rescan_diagnostics(self):
@@ -3799,6 +3844,8 @@ class App:
     def update_footer(self):
         programs = self.page == "programs"
         chosen = self.chosen_programs() if programs else []
+        updates = self.page == "packages" and self.package_view == "updates" and bool(self.updates)
+        ticked = self.chosen_updates() if updates else []
         if self.message:
             text = self.message_text()
         elif chosen:
@@ -3806,6 +3853,11 @@ class App:
             text = self.t("prog_selected", n=len(chosen)) + (f"  ·  {self.size_text(size)}" if size else "")
         elif programs:
             text = self.t("store_footer" if self.program_source == "store" else "prog_footer")
+        elif ticked:
+            text = self.t("upd_selected", n=len(ticked))
+        elif self.page in ("packages", "space"):
+            text = self.t("space_footer" if self.page == "space" else
+                          "win_footer" if self.package_view == "windows" else "pkg_footer")
         elif self.selected:
             text = self.t("selected", n=len(self.selected))
         elif self.page == "memory":
@@ -3830,9 +3882,11 @@ class App:
         # have nothing to tick and show none
         tweak_pair = (self.apply_button, self.revert_button)
         program_pair = (self.program_remove_button, self.program_clear_button)
-        shown = program_pair if programs else tweak_pair if self.page in tweaks.CATEGORIES + ["search"] else ()
+        updates_pair = (self.updates_button, self.updates_clear_button)
+        shown = (program_pair if programs else updates_pair if updates else
+                 tweak_pair if self.page in tweaks.CATEGORIES + ["search"] else ())
         if not shown or not shown[0].winfo_manager():
-            for button in tweak_pair + program_pair:
+            for button in tweak_pair + program_pair + updates_pair:
                 if button not in shown:
                     button.pack_forget()
             if shown:
@@ -3844,6 +3898,8 @@ class App:
         self.revert_button.set_enabled(enabled)
         self.program_remove_button.set_enabled(not self.busy and bool(chosen))
         self.program_clear_button.set_enabled(not self.busy and bool(chosen))
+        for button in updates_pair:
+            button.set_enabled(not self.busy and bool(ticked))
         for button, needs_admin in self.action_buttons:
             try:
                 button.set_enabled(not self.busy and (self.admin or not needs_admin))
@@ -3855,7 +3911,7 @@ class App:
         if self.page in ("overview", "snapshots"):
             self.show_page(self.page)
             return
-        if self.page in ("memory", "diagnostics", "programs", "startup"):
+        if self.page in ("memory", "diagnostics", "programs", "startup", "packages", "space"):
             self.update_nav_counts()
             self.update_footer()
             return

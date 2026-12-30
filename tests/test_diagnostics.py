@@ -93,6 +93,13 @@ def healthy():
         "disabled_services": [],
         "wer_off": False,
         "vc_runtime": {"x64": (14, 50, 35719, 0), "x86": (14, 50, 35719, 0)},
+        "program_versions": [("7-Zip 26.07 (x64)", "26.07"), ("Some Tool", "1.0")],
+        "gpu_scheduling": {CARD: (True, True), CHIP: (False, False)},
+        "memory_windows": {CARD: 16 * GB, CHIP: 256 * MB},
+        "link_speeds": [],
+        "environment": {"folders": [{"path": "C:\\Windows\\System32", "user": False, "again": False, "state": "ok"}],
+                        "system32": True, "length": 20, "extensions": [".COM", ".EXE"], "temp": [], "java": None},
+        "components": {"missing": [], "installed": [], "programs": 40, "files": 300},
         "restart_pending": False,
         "update_settings": {"disabled": False, "policy_off": False, "server": None, "blocked": [],
                             "paused_until": None},
@@ -170,7 +177,8 @@ def nvme(**changes):
 
 # Checks that have nothing to say about the healthy desktop above
 SILENT = {"battery", "memory_test", "memory_integrity", "cpu_microcode", "x3d_cores", "gpu_preference",
-          "rgb_software", "throttling", "media_pack", "video_memory", "remote_tools", "dead_shares"}
+          "rgb_software", "throttling", "media_pack", "video_memory", "remote_tools", "dead_shares",
+          "link_speed", "ended_programs"}
 
 
 def event(provider, event_id, days_ago=1, level=2, args=(), minutes=0):

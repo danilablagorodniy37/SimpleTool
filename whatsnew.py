@@ -6,6 +6,45 @@ CHANGELOG.md has the full list for GitHub; these are the few lines a user wants 
 from updates import parse_version
 
 NOTES = {
+    "0.17": {
+        "en": [
+            "Packages: a new page that finds the components your programs and games need and this PC lacks (Visual "
+            "C++, .NET, DirectX, OpenAL, PhysX) and installs them, updates installed programs through winget, "
+            "starting with the versions that have known vulnerabilities, and shows the updates and drivers waiting "
+            "in Windows Update.",
+            "Disk space: a new page that shows what takes the space on each drive, what can be cleared and how to do "
+            "it properly. SimpleTool itself deletes nothing there.",
+            "Troubleshooting has seven new checks: missing components, vulnerable programs, versions without "
+            "support, Resizable BAR, GPU scheduling, a network card speed set by hand, and environment variables.",
+            "The terms of use have changed: they now cover installing components and updates. Please read them "
+            "again.",
+        ],
+        "ru": [
+            "«Пакеты»: новая страница, которая находит компоненты, нужные вашим программам и играм, но не "
+            "установленные на этом ПК (Visual C++, .NET, DirectX, OpenAL, PhysX), и ставит их, обновляет "
+            "установленные программы через winget, начиная с версий с известными уязвимостями, и показывает "
+            "обновления и драйверы, которые ждут в Центре обновления.",
+            "«Место на диске»: новая страница, которая показывает, что занимает место на каждом диске, что можно "
+            "очистить и как сделать это правильно. Сам SimpleTool там ничего не удаляет.",
+            "В «Поиске проблем» семь новых проверок: недостающие компоненты, уязвимые программы, версии без "
+            "поддержки, Resizable BAR, планирование графического процессора, заданная вручную скорость сетевой карты "
+            "и переменные среды.",
+            "Пользовательское соглашение изменилось: теперь в нём есть установка компонентов и обновлений. "
+            "Прочитайте его ещё раз.",
+        ],
+        "uk": [
+            "«Пакети»: нова сторінка, яка знаходить компоненти, потрібні вашим програмам та іграм, але не "
+            "встановлені на цьому ПК (Visual C++, .NET, DirectX, OpenAL, PhysX), і ставить їх, оновлює встановлені "
+            "програми через winget, починаючи з версій із відомими вразливостями, і показує оновлення й драйвери, що "
+            "чекають у Центрі оновлення.",
+            "«Місце на диску»: нова сторінка, яка показує, що займає місце на кожному диску, що можна очистити і як "
+            "зробити це правильно. Сам SimpleTool там нічого не видаляє.",
+            "У «Пошуку проблем» сім нових перевірок: компоненти, яких бракує, вразливі програми, версії без "
+            "підтримки, Resizable BAR, планування графічного процесора, задана вручну швидкість мережевої карти та "
+            "змінні середовища.",
+            "Угода користувача змінилася: тепер у ній є встановлення компонентів і оновлень. Прочитайте її ще раз.",
+        ],
+    },
     "0.16.1": {
         "en": [
             "A revision of the whole program: dozens of mistakes found and fixed.",

@@ -112,8 +112,26 @@ def step(i):
         app.expanded.add(("d" if page == "diagnostics" else "t", expand))
     if page in ("programs", "store"):  # "store": the Programs page showing the Microsoft Store apps
         app.program_source = "desktop" if page == "programs" else "store"
+    if page in ("updates", "windows"):  # the other views of the Packages page; both go online when their button is pressed
+        app.package_view = page
+        app.show_page("packages", animate=False)
+        app.reload_packages()
+        root.after(900, wait_packages, i, scroll, 0)
+        return
+    if page == "space":  # with a drive as the thing to expand ("space:C") the drive is read first
+        app.expanded.discard(("t", expand))
+        app.show_page("space", animate=False)
+        if expand:
+            app.choose_drive(expand + ":")
+            app.start_space()
+        root.after(900, wait_packages, i, scroll, 0)
+        return
+    if page == "packages":
+        app.package_view = "missing"
     app.show_page("programs" if page == "store" else page, animate=False)
-    if page == "diagnostics":
+    if page == "packages":
+        root.after(900, wait_packages, i, scroll, 0)
+    elif page == "diagnostics":
         root.after(1500, wait_diagnostics, i, scroll, 0)
     elif page in ("programs", "store"):
         root.after(900, wait_programs, i, scroll, 0)
@@ -125,6 +143,14 @@ def wait_programs(i, scroll, waited):
     """The Programs page reads its list when opened; the picture is taken when the cards are there."""
     if (app.programs_loading or app.store_loading or not app.program_rows) and waited < 60:
         root.after(500, wait_programs, i, scroll, waited + 0.5)
+        return
+    root.after(600, lambda: (app.canvas.yview_moveto(float(scroll)), root.after(600, finish, i)))
+
+
+def wait_packages(i, scroll, waited):
+    """The Packages and Disk space pages read in the background too."""
+    if (app.components_loading or app.updates_loading or app.offers_loading or app.space_running) and waited < 300:
+        root.after(500, wait_packages, i, scroll, waited + 0.5)
         return
     root.after(600, lambda: (app.canvas.yview_moveto(float(scroll)), root.after(600, finish, i)))
 

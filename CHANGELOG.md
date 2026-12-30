@@ -2,6 +2,27 @@
 
 The release workflow publishes the section of the tagged version as the notes of the GitHub release.
 
+## 0.17
+
+**Packages** (new page)
+- **Missing components**: SimpleTool reads which libraries the installed programs and games load at their start and which .NET they ask for, and names the ones this PC lacks with the programs that need them: Visual C++ 2005 to 2026, .NET and ASP.NET Core, .NET Framework 3.5, the DirectX runtime of June 2010, OpenAL and PhysX. One button installs a component through winget or opens its maker's page. Below is what is installed, who uses it and whether it still gets fixes. Nothing is started or sent anywhere for this; the folder of an unpacked game can be added.
+- **Program updates** through winget, asked for only when you press the button: one at a time or several together in a window that shows each program's state. Versions with a known vulnerability come first, test versions and new main versions are marked, and an update can be hidden until the next one. A restore point is asked for first, as before an uninstall.
+- **Windows and drivers**: the updates and drivers Windows Update has for this PC and has not installed, with buttons to the right pages of Settings.
+
+**Disk space** (new page)
+- Reads a drive (a million files take about a quarter of a minute on an SSD) and sorts what takes the space: what can be cleared, what is yours to decide and what Windows needs. More than thirty known places, from temporary files, crash dumps and caches of browsers, games and development tools to phone backups, Docker, AI models and emulators, each with what it is and the tool or official command that frees it properly; then the largest other folders and the largest files.
+- Sizes are what the files really take: cloud files that are not on the drive count as nothing, sparse disk images as what they hold, and links are not followed. SimpleTool deletes nothing here.
+
+**Troubleshooting**: seven new checks
+- **Components of programs** that are missing, with a button to the Packages page.
+- **Vulnerable programs**: installed versions of widespread programs (WinRAR, Notepad++, 7-Zip and others) with serious known vulnerabilities, first the ones already used in attacks. **Programs without support**: versions of Python, Node.js, MySQL, PostgreSQL, Office and .NET their makers no longer fix.
+- **Resizable BAR** turned off for a graphics card that has it, and **GPU scheduling** turned off, without which DLSS Frame Generation does not work.
+- **Network card speed** set by hand below what the card can do.
+- **Environment variables**: PATH without the Windows folders or too long, dead and repeated entries, a TEMP folder that does not exist, JAVA_HOME without Java or with another version than the java command.
+- The free space finding opens the Disk space page.
+
+The **terms of use** now cover installing components and updates and say exactly what goes online; SimpleTool shows them again.
+
 ## 0.16.1
 
 A revision of the whole program: dozens of mistakes found and fixed.

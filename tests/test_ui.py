@@ -17,11 +17,13 @@ import unittest
 import urllib.parse
 from unittest import mock
 
+import components
 import diagnostics
 import engine
 import i18n
 import limiter
 import main
+import space
 import startup
 import storeapps
 import terms
@@ -31,6 +33,8 @@ import uninstaller
 import updater
 import updates
 import whatsnew
+import winget
+import winupdate
 from tests.test_diagnostics import event, healthy
 from widgets import GradientButton
 
@@ -108,6 +112,14 @@ class UiSmoke(unittest.TestCase):
                       for name, title, publisher, size in (("Contoso.Notes", "Contoso Notes", "Contoso", 30 * 2 ** 20),
                                                            ("Fabrikam.Paint", "Paint Studio", "Fabrikam", 8 * 2 ** 20),
                                                            ("Contoso.Weather", "Weather", "Contoso", 2 * 2 ** 20))]
+        # Packages: two components are missing, one of them comes from a web page
+        self.folders = []  # the folders added by the user that each scan got
+        runtime, directx, present = (components.Component("dotnet-desktop-6", "x64"), components.Component("directx"),
+                                     components.Component("vc2015", "x64", "14.50.35719"))
+        runtime.add("Some Game", "loader.exe", "6.0.0")
+        for i in range(5):
+            directx.add(f"Old Game {i}", "game.exe", "d3dx9_43.dll")
+        self.components = {"missing": [directx, runtime], "installed": [present], "programs": 12, "files": 90}
         self.patches = [
             mock.patch.object(startup, "entries", lambda impact=None: list(self.startup_entries)),
             mock.patch.object(startup, "set_enabled", lambda entry, on: self.startup_changes.append((entry.name, on))
@@ -138,11 +150,17 @@ class UiSmoke(unittest.TestCase):
             mock.patch.object(uninstaller, "to_recycle_bin", forbidden),
             mock.patch.object(storeapps, "installed_apps", lambda sizes=True: list(self.store)),
             mock.patch.object(storeapps, "remove", forbidden),
+            # Packages: made-up components and updates; winget and Windows Update are never started
+            mock.patch.object(components, "places", lambda installed=None, extra=(): self.folders.append(extra)),
+            mock.patch.object(components, "scan", lambda report=None, system=None, where=None: self.components),
+            mock.patch.object(winget, "run", forbidden),
+            mock.patch.object(winupdate, "search", forbidden),
+            mock.patch.object(space, "scan", forbidden),
         ]
         for patch in self.patches:
             patch.start()
 
-    def fake_gather(self, report=lambda step: None, api=None):
+    def fake_gather(self, report=lambda step: None, api=None, component_folders=()):
         for group in diagnostics.GROUPS:
             report(group)
         return dict(self.facts)
@@ -1393,6 +1411,210 @@ class UiSmoke(unittest.TestCase):
                 self.wait(root, lambda: not app.store_loading and app.store_apps is not None)
             self.pump(root, 0.2)
             self.assertIn(ui["store_other_account"], self.texts(app.list_frame))
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_missing_components(self):
+        ui = i18n.TEXTS["en"]["ui"]
+        root, app, errors = self.open_app(admin=True)
+        try:
+            self.assertIsNone(app.found_components, "nothing is read before the page is opened")
+            app.show_page("packages", animate=False)
+            self.wait(root, lambda: app.found_components and not app.components_loading)
+            self.pump(root, 0.2)
+            texts = self.texts(app.list_frame)
+            self.assertIn(".NET Desktop Runtime 6 (x64)", texts)
+            self.assertIn(ui["comp_needed"].format(names="Some Game"), texts)
+            self.assertIn(ui["comp_needed"].format(
+                names=ui["comp_more"].format(names="Old Game 0, Old Game 1, Old Game 2", n=2)), texts)
+            self.assertEqual(app.nav["packages"]["count"].cget("text"), "2")
+            self.button(app.list_frame, ui["comp_page"])._click(None)
+            self.assertEqual(self.opened, [components.PAGES["directx"]])
+            # Installing: what is about to happen, a restore point, then winget with exactly this package
+            asked = []
+            recent = datetime.datetime.now(datetime.timezone.utc)
+            with mock.patch.object(engine, "recent_restore_point", lambda: recent), \
+                    mock.patch.object(winget, "run", lambda arguments, timeout: asked.append(arguments) or (0, "")):
+                self.button(app.list_frame, ui["comp_install"])._click(None)
+                dialog, = self.dialogs(root)
+                self.assertIn(ui["comp_batch_text"], self.texts(dialog))
+                self.assertEqual(asked, [])
+                self.components = {"missing": [], "installed": [], "programs": 12, "files": 90}
+                self.button(dialog, ui["comp_batch_go"].format(n=1))._click(None)
+                done = ui["pkg_finished"].format(done=1, n=1)
+                self.wait(root, lambda: self.dialogs(root) and done in self.texts(self.dialogs(root)[0]))
+            self.assertEqual([a[a.index("--id") + 1] for a in asked], ["Microsoft.DotNet.DesktopRuntime.6"])
+            self.button(self.dialogs(root)[0], ui["prog_batch_close"])._click(None)
+            self.wait(root, lambda: ui["comp_clear_title"] in self.texts(app.list_frame))
+            self.assertEqual(app.nav["packages"]["count"].cget("text"), "")
+            # A folder of an unpacked game is remembered and read; a folder of everything is refused
+            with mock.patch("tkinter.filedialog.askdirectory", lambda **kw: self.good_folder):
+                app.add_component_folder()
+            self.wait(root, lambda: not app.components_loading)
+            self.assertEqual(self.settings["component_folders"], [self.good_folder])
+            self.assertEqual(self.folders[-1], [self.good_folder])
+            with mock.patch("tkinter.filedialog.askdirectory", lambda **kw: os.environ["ProgramFiles"]):
+                app.add_component_folder()
+            self.assertEqual(self.settings["component_folders"], [self.good_folder])
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_a_failed_component_scan_is_not_a_clean_one(self):
+        ui = i18n.TEXTS["en"]["ui"]
+        root, app, errors = self.open_app(admin=True)
+        try:
+            with mock.patch.object(components, "scan", mock.Mock(side_effect=OSError("no"))):
+                app.show_page("packages", animate=False)
+                self.wait(root, lambda: app.found_components)
+            self.pump(root, 0.2)
+            self.assertIn(ui["comp_error"], self.texts(app.list_frame))
+            self.assertNotIn(ui["comp_clear_title"], self.texts(app.list_frame))
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_program_updates(self):
+        ui = i18n.TEXTS["en"]["ui"]
+        good = self.programs[0]
+        good.name, good.version = "WinRAR 7.01 (64-bit)", "7.01.0"
+        found = [winget.Update("RARLab.WinRAR", good.name, "7.01.0", "7.30", local=r"ARP\User\X64\GoodTool"),
+                 winget.Update("A.Tool", "A Tool", "1.0", "1.1"), winget.Update("B.Tool", "B Tool", "1.0", "2.0"),
+                 winget.Update("C.Tool", "C Tool", "1.0", "1.1 beta")]
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.package_view = "updates"
+            app.show_page("packages", animate=False)
+            self.pump(root, 0.2)
+            self.assertIsNone(app.updates, "nothing goes online before the button is pressed")
+            self.assertFalse(app.updates_button.winfo_manager())
+            # winget is not there: the page says where to get it
+            with mock.patch.object(winget, "updates", mock.Mock(side_effect=winget.WingetError("missing"))):
+                self.button(app.list_frame, ui["upd_check"])._click(None)
+                self.wait(root, lambda: app.updates_error)
+            self.button(app.list_frame, ui["upd_get_winget"])._click(None)
+            self.assertTrue(self.started[-1][0].startswith("ms-windows-store:"))
+            with mock.patch.object(winget, "updates", lambda: list(found)):
+                app.load_updates()
+                self.wait(root, lambda: app.updates)
+                self.pump(root, 0.2)
+                texts = self.texts(app.list_frame)
+                self.assertLess(texts.index(good.name), texts.index("A Tool"), "the dangerous version comes first")
+                self.assertTrue(app.danger(found[0]))
+                self.click_text(app.list_frame, ui["upd_tick"])
+                self.assertEqual(app.updates_selected, {"RARLab.WinRAR", "A.Tool"}, "no test and new main versions")
+                self.assertEqual(app.message_label.cget("text"), ui["upd_selected"].format(n=2))
+                # An update that is hidden stays away until the next version
+                app.hide_update(found[1], True)
+                self.pump(root, 0.2)
+                self.assertNotIn("A Tool", self.texts(app.list_frame))
+                self.assertEqual(app.updates_selected, {"RARLab.WinRAR"})
+                self.assertEqual(self.settings["updates_hidden"], {"A.Tool": "1.1"})
+                app.hide_update(found[1], False)
+                self.pump(root, 0.2)
+                app.toggle_update(found[1])
+                asked, recent = [], datetime.datetime.now(datetime.timezone.utc)
+
+                def run(arguments, timeout):
+                    asked.append(arguments[arguments.index("--id") + 1])
+                    return (0, "") if asked[-1] == "A.Tool" else (0x8A150101, "The application is running")
+
+                with mock.patch.object(engine, "recent_restore_point", lambda: recent), \
+                        mock.patch.object(winget, "run", run):
+                    app.updates_button._click(None)
+                    self.button(self.dialogs(root)[0], ui["upd_batch_go"].format(n=2))._click(None)
+                    done = ui["pkg_finished"].format(done=1, n=2)
+                    self.wait(root, lambda: any(done in self.texts(d) for d in self.dialogs(root)))
+                self.assertEqual(sorted(asked), ["A.Tool", "RARLab.WinRAR"])
+                # The one that failed is explained, stays ticked, and the list is read again
+                self.assertTrue(any(ui["pkg_out_in_use"] in text for d in self.dialogs(root) for text in self.shown(d)))
+                found.pop(1)
+                progress = next(d for d in self.dialogs(root) if done in self.texts(d))
+                self.button(progress, ui["prog_batch_close"])._click(None)
+                self.wait(root, lambda: app.updates and len(app.updates) == 3)
+            self.assertEqual(app.updates_selected, {"RARLab.WinRAR"})
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def shown(self, dialog):
+        """Every text of a dialog, the ones in text boxes too."""
+        return self.texts(dialog) + [w.get("1.0", "end") for w in self.widgets(dialog) if isinstance(w, tk.Text)]
+
+    def test_windows_update_search(self):
+        ui = i18n.TEXTS["en"]["ui"]
+        root, app, errors = self.open_app(admin=False)
+        try:
+            app.package_view = "windows"
+            app.show_page("packages", animate=False)
+            self.pump(root, 0.2)
+            with mock.patch.object(winupdate, "search", mock.Mock(side_effect=winupdate.SearchError("No service"))):
+                self.button(app.list_frame, ui["win_check"])._click(None)
+                self.wait(root, lambda: app.offers_error)
+            self.assertTrue(any("No service" in text for text in self.texts(app.list_frame)))
+            offers = [winupdate.Offer("KB1", size=5 * 2 ** 20),
+                      winupdate.Offer("Monitor", True, 1024, "Dell", "AW", datetime.date(2022, 3, 23))]
+            with mock.patch.object(winupdate, "search", lambda: offers):
+                self.button(app.list_frame, ui["upd_again"])._click(None)
+                self.wait(root, lambda: app.offers)
+            self.pump(root, 0.2)
+            self.button(app.list_frame, ui["win_open_drivers"])._click(None)
+            self.assertEqual(self.started, [("ms-settings:windowsupdate-optionalupdates", None)])
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_disk_space(self):
+        ui, texts = i18n.TEXTS["en"]["ui"], i18n.TEXTS["en"]["space"]
+        root, app, errors = self.open_app(admin=False)
+        try:
+            for dialog in self.dialogs(root):  # the offer to restart as administrator holds the clicks
+                dialog.destroy()
+            app.show_page("space", animate=False)
+            self.pump(root, 0.2)
+            drive = app.space_drive
+            report = space.Report(drive)
+            report.total, report.free, report.files, report.unread = 100 * 2 ** 30, 9 * 2 ** 30, 1000, 3
+            report.places = [space.Place("docker", "yours", 20 * 2 ** 30, [self.tmp], ("command", "docker system prune")),
+                             space.Place("temp", "cache", 2 * 2 ** 30, [self.tmp], ("open", "ms-settings:storagesense")),
+                             space.Place("windows", "windows", 15 * 2 ** 30, [self.tmp], None)]
+            report.folders, report.large = [(self.good_folder, 5 * 2 ** 30)], [(self.notepad, 2 ** 30)]
+            report.projects = {"venv": (3 * 2 ** 30, 4), "node_modules": (5, 1)}
+
+            def scan(name, progress, stop):
+                progress(500, 2 ** 30)
+                return report
+
+            with mock.patch.object(space, "scan", scan):
+                self.button(app.list_frame, ui["space_start"].format(drive=drive))._click(None)
+                self.wait(root, lambda: app.space_reports)
+            self.pump(root, 0.3)
+            shown = self.texts(app.list_frame)
+            for key in ("docker", "temp", "windows", "venv"):
+                self.assertIn(texts[key][0], shown)
+            self.assertNotIn(texts["node_modules"][0], shown, "too small to name")
+            self.assertIn(ui["space_unread"].format(n=3), shown)
+            links = [w for w in self.widgets(app.list_frame) if isinstance(w, tk.Label)
+                     and w.cget("text") == ui["details_show"]]
+            for link in links:
+                link.event_generate("<Button-1>")
+            self.pump(root, 0.6)
+            self.assertEqual(errors, [])
+            self.assertIn(texts["venv"][1].format(n=4), self.texts(app.list_frame))
+            self.button(app.list_frame, ui["space_copy"].format(command="docker system prune"))._click(None)
+            self.assertEqual(root.clipboard_get(), "docker system prune")
+            self.button(app.list_frame, ui["space_tool_storage"])._click(None)
+            self.assertEqual(self.started, [("ms-settings:storagesense", None)])
+            app.reveal_path(self.notepad)
+            self.assertIn("/select,", self.started[-1][1])
+            # A reading that was stopped does not replace the finished one
+            stopped = space.Report(drive)
+            stopped.stopped = True
+            with mock.patch.object(space, "scan", lambda *args: stopped):
+                app.start_space()
+                self.wait(root, lambda: not app.space_running)
+            self.assertIs(app.space_reports[drive], report)
             self.assertEqual(errors, [])
         finally:
             root.destroy()

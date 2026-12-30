@@ -515,6 +515,157 @@ TEXTS = {
         "act_accounts": "Other users",
         "act_firewall": "Firewall",
         "act_encryption": "Device encryption",
+        "act_packages": "Packages",
+        "act_updates": "Program updates",
+        "act_space": "What takes the space",
+        "act_environment": "Environment variables",
+        "rp_gate_text_packages": "SimpleTool is about to install or update programs. If something goes wrong, a "
+                                 "Windows restore point is the reliable way back: it saves the whole registry and "
+                                 "system files, and System Restore can return to it even when Windows does not "
+                                 "start.\n\nThere is no restore point from the last 24 hours. Creating one takes a "
+                                 "minute or two. If System Protection is off for the Windows drive, SimpleTool turns "
+                                 "it on.",
+        "rp_gate_admin_text_packages": "SimpleTool is about to install or update programs. Before that it creates a "
+                                       "Windows restore point: the reliable way back if something goes wrong. "
+                                       "Windows lets only administrators create restore points.\n\nRestart "
+                                       "SimpleTool as administrator: it creates the restore point, and then you "
+                                       "continue the installation.",
+        "rp_gate_create_packages": "Create restore point and install",
+        "rp_skip_apply_packages": "Install without a restore point",
+        "pkg_view_missing": "Missing components",
+        "pkg_view_updates": "Program updates",
+        "pkg_view_windows": "Windows and drivers",
+        "pkg_about_missing": "SimpleTool reads which libraries the installed programs and games ask for (Visual C++, "
+                             ".NET, DirectX, OpenAL, PhysX) and whether this PC has them. Nothing is started and "
+                             "nothing is sent anywhere.",
+        "pkg_about_updates": "Newer versions of the installed programs from the catalogue of winget, the package "
+                             "manager built into Windows. The search goes online to Microsoft's servers and starts "
+                             "only when you press the button.",
+        "pkg_about_windows": "Updates and drivers Windows Update has for this PC but has not installed. SimpleTool "
+                             "only shows them; Windows installs them itself in its settings.",
+        "pkg_footer": "Components and updates are downloaded by winget from their makers' own addresses",
+        "pkg_reload": "Check again",
+        "pkg_working": "Installing…",
+        "pkg_running": "Installing: {done} of {n}",
+        "pkg_running_text": "Installers run one after another. Some may show their own window or ask for "
+                            "administrator rights.",
+        "pkg_finished": "Done: {done} of {n}.",
+        "pkg_restart": "Restart the PC to finish.",
+        "pkg_state_running": "Installing…",
+        "pkg_state_done": "Installed",
+        "pkg_state_restart": "Installed, restart needed",
+        "pkg_state_current": "Already installed",
+        "pkg_errors_title": "Not everything was installed",
+        "pkg_errors_intro": "The rest is installed. What went wrong:",
+        "pkg_out_restart_first": "the PC has to be restarted first",
+        "pkg_out_in_use": "the program is running: close it and try again",
+        "pkg_out_busy": "another installation is running: wait for it to finish",
+        "pkg_out_disk_full": "not enough space on the drive",
+        "pkg_out_offline": "no connection to the internet",
+        "pkg_out_cancelled": "the installation was cancelled",
+        "pkg_out_policy": "a policy of this PC forbids it",
+        "pkg_out_hash": "the downloaded file does not match the one in the catalogue, so it was not started. The "
+                        "maker has probably just released a new version: try again in a day or two",
+        "pkg_out_no_admin": "this installer refuses to run as administrator: start SimpleTool without administrator "
+                            "rights",
+        "pkg_out_need_admin": "administrator rights are needed",
+        "pkg_out_not_found": "winget has no suitable installer for this PC",
+        "comp_add_folder": "Add a folder",
+        "comp_folder_broad": "This folder is too large: choose the folder of the game or program itself",
+        "comp_scanning": "Reading programs: {done} of {n}",
+        "comp_error": "The programs could not be read. Press “Check again”.",
+        "comp_count": "Program files read: {files}, in {n} places. A game that was only unpacked is not in the list "
+                      "of installed programs: add its folder.",
+        "comp_sec_missing": "MISSING",
+        "comp_sec_installed": "INSTALLED",
+        "comp_clear_title": "Nothing is missing",
+        "comp_clear_text": "Every library the programs and games found on this PC ask for is there.",
+        "comp_needed": "Needed by {names}",
+        "comp_more": "{names} and {n} more",
+        "comp_more_files": "…and {n} more files",
+        "comp_used": "used by {names}",
+        "comp_unused": "no program found needs it; it may still be used by one that SimpleTool did not find",
+        "comp_ended_short": "no security fixes since {date}",
+        "comp_ended": "Its maker stopped supporting this version on {date}: install it only because the program "
+                      "below does not start without it. A newer version does not replace it.",
+        "comp_details": "Without this component the programs below do not start or close with an error about a "
+                        "missing file. It is free and comes from its maker; several versions can be installed side "
+                        "by side.",
+        "comp_install": "Install",
+        "comp_page": "Maker's page",
+        "comp_enable": "Turn on",
+        "comp_install_all": "Install all ({n})",
+        "comp_batch_title": "Install components",
+        "comp_batch_heading": "Install components: {n}",
+        "comp_batch_text": "winget downloads them from their makers' addresses, checks the files and installs them "
+                           "without questions. By continuing you accept the makers' licence terms.",
+        "comp_batch_go": "Install ({n})",
+        "upd_check": "Check for updates",
+        "upd_again": "Try again",
+        "upd_loading": "winget is comparing the installed programs with its catalogue…",
+        "upd_error_missing": "winget was not found. It comes with “App Installer” from the Microsoft Store.",
+        "upd_error_failed": "winget could not read its catalogue. Check the internet connection and try again.",
+        "upd_error_timeout": "winget did not answer in time. Try again.",
+        "upd_get_winget": "Open App Installer in the Store",
+        "upd_other_account": "SimpleTool runs as {account}: programs installed only for your account are not in the "
+                             "list.",
+        "upd_count": "Updates: {n}  ·  checked at {time}",
+        "upd_show_hidden": "show hidden ({n})",
+        "upd_hide_hidden": "do not show hidden ({n})",
+        "upd_tick": "Select all except test and new main versions",
+        "upd_clear_title": "Everything is up to date",
+        "upd_clear_text": "winget knows no newer versions of the installed programs. It does not know every program: "
+                          "some update only themselves.",
+        "upd_attacked": "Used in attacks: {cve}",
+        "upd_hole": "Vulnerability: {cve}",
+        "upd_early": "Test version",
+        "upd_major": "New main version",
+        "upd_hide": "Hide",
+        "upd_unhide": "Show again",
+        "upd_update": "Update",
+        "upd_selected": "Selected updates: {n}",
+        "upd_update_selected": "Update selected",
+        "upd_batch_title": "Update programs",
+        "upd_batch_heading": "Update programs: {n}",
+        "upd_batch_text": "winget downloads the new versions from their makers' addresses, checks the files and "
+                          "installs them over the old ones; settings stay. Close these programs first. A new main "
+                          "version may work differently or need a new licence. By continuing you accept the makers' "
+                          "licence terms.",
+        "upd_batch_go": "Update ({n})",
+        "win_footer": "Windows installs these itself; drivers are under Optional updates",
+        "win_check": "Ask Windows Update",
+        "win_loading": "Windows Update is searching. This can take a minute or more…",
+        "win_error": "Windows Update could not complete the search.",
+        "win_clear_title": "Nothing is waiting",
+        "win_clear_text": "Windows Update has no updates or drivers for this PC that are not installed.",
+        "win_sec_updates": "UPDATES",
+        "win_sec_drivers": "DRIVERS",
+        "win_open_updates": "Open Windows Update",
+        "win_open_drivers": "Open optional updates",
+        "space_free": "{free} free of {total}",
+        "space_intro": "SimpleTool reads the names and sizes of all files on {drive} and shows what takes the most "
+                       "space and how to free it. It takes from a few seconds to several minutes. Nothing is "
+                       "deleted.",
+        "space_start": "Read drive {drive}",
+        "space_reading": "Reading {drive}  ·  files: {files}  ·  {size}",
+        "space_stop": "Stop",
+        "space_footer": "SimpleTool deletes nothing here: every place has the tool or command that frees it properly",
+        "space_sec_cache": "CAN BE CLEARED",
+        "space_sec_yours": "YOURS TO DECIDE",
+        "space_sec_windows": "WINDOWS NEEDS IT",
+        "space_sec_folders": "THE LARGEST OTHER FOLDERS",
+        "space_sec_files": "THE LARGEST FILES",
+        "space_unread": "Folders that could not be read: {n}. Without administrator rights Windows does not show all "
+                        "of them, so the sizes may be larger.",
+        "space_open": "Open folder",
+        "space_show": "Show",
+        "space_copy": "Copy: {command}",
+        "space_copied": "Command copied: paste it into Terminal",
+        "space_tool_cleanup": "Disk Cleanup",
+        "space_tool_storage": "Storage settings",
+        "space_tool_bin": "Open Recycle Bin",
+        "space_tool_memory": "Performance options",
+        "space_tool_protection": "System Protection",
     },
     "themes": {"navy": "Navy", "midnight": "Midnight", "light": "Light"},
     "categories": {
@@ -532,6 +683,12 @@ TEXTS = {
                      "Installed programs and Microsoft Store apps with their own icons. SimpleTool runs a program's own uninstaller and then "
                      "finds what it left behind: folders, registry keys, shortcuts and startup entries."),
         "memory": ("Memory limiter", "Keeps Chrome, Discord and other programs from taking too much RAM."),
+        "packages": ("Packages",
+                     "Components that programs lack, newer versions of programs, and updates and drivers waiting in "
+                     "Windows Update."),
+        "space": ("Disk space",
+                  "What takes the space on each drive and how to free it safely. SimpleTool only shows, it deletes "
+                  "nothing."),
     },
     "tweaks": {
         "ads": (
@@ -1607,6 +1764,51 @@ TEXTS = {
                         "with the PC. Disconnect the drive (right-click it in This PC) or bring the server back: the "
                         "NAS or the other PC may be off, asleep or on another address. A drive that answers is listed "
                         "for information."),
+        "resizable_bar": ("Resizable BAR",
+                          "With Resizable BAR (AMD calls it Smart Access Memory) the processor sees all of the "
+                          "graphics card's memory at once instead of 256 MB pieces. Many games get a few percent "
+                          "faster, and Intel Arc cards are much slower without it. It is turned on in the BIOS: "
+                          "“Above 4G Decoding” and “Re-Size BAR Support”; Windows has to start in UEFI mode with CSM "
+                          "off. An old BIOS or an old firmware of the card may not have it: update them from the "
+                          "maker's site."),
+        "gpu_scheduling": ("GPU scheduling",
+                           "Hardware-accelerated GPU scheduling lets the graphics card arrange its own work instead "
+                           "of leaving it to the processor. DLSS Frame Generation on GeForce RTX 40 and 50 does not "
+                           "work without it. For other games the difference is small. It is turned on in the "
+                           "graphics settings and works after a restart. If a program or a capture tool misbehaves "
+                           "with it, it can be left off."),
+        "link_speed": ("Network card speed",
+                       "A network card and the router agree on the speed themselves. If the speed is set by hand in "
+                       "the driver, the card stays at it even when the router and the cable can do more, and with a "
+                       "mismatch the connection may be unstable. To return to the automatic choice: Device Manager → "
+                       "Network adapters → the card → Advanced → “Speed & Duplex” → “Auto Negotiation”. Leave it if "
+                       "you set it yourself because the connection dropped at a higher speed."),
+        "missing_components": ("Components of programs",
+                               "Programs and games need libraries that do not come with Windows: Visual C++, .NET, "
+                               "DirectX, OpenAL, PhysX. Without them a program does not start or closes with an "
+                               "error about a missing .dll file. SimpleTool reads from the program files which ones "
+                               "they ask for and checks that they are there. The Packages page installs them from "
+                               "their makers. Never download single .dll files from websites: they are often "
+                               "infected or of a wrong version."),
+        "environment": ("Environment variables",
+                        "Command lines and many programs find each other through these variables. PATH lists the "
+                        "folders where commands are looked for; TEMP is the folder for temporary files; JAVA_HOME "
+                        "tells development tools which Java to use. Entries left by removed programs do no harm but "
+                        "slow the search a little. If the Windows folders are missing from PATH or the temporary "
+                        "folder does not exist, programs fail with errors that do not name the cause. Change only "
+                        "the lines you understand, and copy the old value first."),
+        "vulnerable_programs": ("Vulnerable programs",
+                                "SimpleTool compares the versions of a few widespread programs with a built-in list "
+                                "of serious known vulnerabilities. The ones marked as used in attacks are in the "
+                                "catalogue of the US agency CISA: criminals already use them, for example with an "
+                                "archive that installs a virus when it is unpacked. Update these programs first, on "
+                                "the Packages page or on the maker's site. The list is not complete, and it is as "
+                                "new as this version of SimpleTool."),
+        "ended_programs": ("Programs without support",
+                           "The makers no longer fix vulnerabilities in these versions. Nothing breaks at once, but "
+                           "a server or a runtime that opens files and connections from the internet becomes more "
+                           "dangerous every month. Move to a supported version when you can; back up databases "
+                           "first. Keep an old .NET if a program needs it: newer versions do not replace it."),
     },
     "diag_lines": {
         "unknown_read": "Could not read this on this PC.",
@@ -2197,6 +2399,144 @@ TEXTS = {
         "shares_ok": "Every mapped network drive answers ({n})",
         "item_share_dead": "{drive} → {remote}: the server does not answer",
         "item_share_ok": "{drive} → {remote}",
+        "bar_on": "On: the processor sees all of the memory of {name}",
+        "bar_off": "Off: the processor sees the memory of {name} in 256 MB pieces",
+        "item_memory_window": "{name}: {size} visible to the processor",
+        "scheduling_on": "On for {name}",
+        "scheduling_off": "Off for {name}",
+        "scheduling_needed": "Off for {name}: DLSS Frame Generation does not work without it",
+        "link_forced": "{name}: the speed is set by hand to {set}",
+        "item_link_speed": "{name}: set to {set}, the card can do {fastest}",
+        "components_ok": "Nothing is missing; program files read: {files}",
+        "components_missing": "Components that programs need and this PC lacks: {n}",
+        "item_component": "{name} is needed by {program}",
+        "item_component_more": "{name} is needed by {program} and {n} more",
+        "environment_ok": "In order; folders in PATH: {n}",
+        "environment_broken": "Variables that Windows and programs need are broken",
+        "environment_wrong": "Some variables point to the wrong place",
+        "environment_stale": "Entries that can be tidied up: {n}",
+        "item_path_system": "PATH does not have the System32 folder: Windows commands are not found",
+        "item_pathext": "PATHEXT does not have .EXE: programs do not start by their name",
+        "item_temp_missing": "{name} points to a folder that does not exist: {path}",
+        "item_path_long": "PATH is {n} characters long, and the command line takes no more than {limit}",
+        "item_java_missing": "JAVA_HOME points to a folder without Java: {path}",
+        "item_java_differs": "The java command starts version {path}, but JAVA_HOME points to {home}",
+        "item_path_missing": "PATH: the folder does not exist: {path}",
+        "item_path_file": "PATH: this is a file, not a folder: {path}",
+        "item_path_again": "Repeated folders in PATH: {n}",
+        "vulnerable_ok": "None of the versions in the list was found",
+        "vulnerable_attacked": "Attackers already use holes in the installed versions: {name} and others, {n} in all",
+        "vulnerable_attacked_one": "Attackers already use a hole in the installed version of {name}",
+        "vulnerable_found": "Installed versions with known vulnerabilities: {n}",
+        "item_vulnerable_attacked": "{name} {version}: used in attacks, fixed in {fixed} ({cve})",
+        "item_vulnerable": "{name} {version}: fixed in {fixed} ({cve})",
+        "ended_found": "Versions that no longer get fixes: {n}",
+        "item_ended": "{name}: support ended {date}",
+        "item_ended_used": "{name}: support ended {date}; used by {program}",
+    },
+    "space": {
+        "windows": ("Windows",
+                    "The files of Windows itself, without the places named separately. Do not delete anything here "
+                    "by hand."),
+        "recycle_bin": ("Recycle Bin",
+                        "Deleted files keep taking space until the Recycle Bin is emptied. The size covers the bins "
+                        "of all accounts on this drive."),
+        "windows_old": ("Previous Windows",
+                        "Files of the previous Windows and of its installation. Windows removes them itself about "
+                        "ten days after an upgrade. Once they are gone, you cannot go back to the previous version."),
+        "update_files": ("Windows Update files",
+                         "Downloaded updates. Windows removes them itself some time after they are installed."),
+        "delivery": ("Delivery Optimization",
+                     "Updates kept to be shared with other PCs. Windows downloads them again if it needs them."),
+        "temp": ("Temporary files",
+                 "Programs leave files here and often do not remove them. Close your programs, then clear the "
+                 "temporary files in Storage settings; files in use stay."),
+        "dumps": ("Crash dumps",
+                  "Copies of memory written when Windows, a driver or a program failed. They are needed only to find "
+                  "the cause: if nobody is looking for it, the .dmp files can be deleted."),
+        "hibernation": ("Hibernation file",
+                        "Memory is saved here for hibernation and Fast Startup. The command, run in Terminal as "
+                        "administrator, removes the file and turns both off. “powercfg /hibernate /type reduced” "
+                        "keeps Fast Startup and makes the file smaller."),
+        "page_file": ("Page file",
+                      "Memory that does not fit into RAM. Leave its size to Windows: without it programs crash when "
+                      "memory runs out."),
+        "restore_points": ("Restore points",
+                           "Copies that System Restore uses. In System Protection → Configure you can set how much "
+                           "space they may take or delete them all."),
+        "installer": ("Installers of installed programs",
+                      "Windows needs these files to update, repair and remove programs. Deleting them by hand breaks "
+                      "that."),
+        "drivers": ("Driver store",
+                    "All driver versions Windows keeps. Do not delete the files by hand: Disk Cleanup, run as "
+                    "administrator, removes the old ones (“Device driver packages”)."),
+        "shaders": ("Shader cache",
+                    "Prepared graphics code of games. If it is cleared, games build it again and may stutter at "
+                    "first. Disk Cleanup removes the DirectX part."),
+        "graphics_installers": ("Graphics driver installers",
+                                "Unpacked installers of graphics drivers. The installed driver does not need them, "
+                                "and the folders can be deleted."),
+        "browsers": ("Browser cache",
+                     "Parts of websites kept so that pages open faster. Clear it in the browser itself: "
+                     "Ctrl+Shift+Delete → “Cached images and files”. What sites keep for work offline goes only "
+                     "together with site data, and that also signs you out."),
+        "messengers": ("Messenger and music cache",
+                       "Pictures, videos and tracks already seen or heard. Clear it in the program: in Telegram it "
+                       "is Settings → Advanced → Manage local storage, in Spotify Settings → Storage. Tracks "
+                       "downloaded for offline listening may have to be downloaded again."),
+        "phone_backups": ("iPhone and iPad backups",
+                          "Full copies of a phone made by iTunes or Apple Devices. Delete the ones you do not need "
+                          "in that program: a backup deleted from the folder by hand may damage the others."),
+        "recordings": ("Game recordings",
+                       "Videos recorded by NVIDIA, AMD or Xbox Game Bar. Look through them and delete the ones you "
+                       "do not need."),
+        "downloads": ("Downloads",
+                      "Everything the browser has saved. Installers of programs that are already installed are "
+                      "usually not needed."),
+        "docker": ("Docker images and containers",
+                   "The command removes stopped containers, unused networks and images nothing uses. The disk file "
+                   "may not shrink at once; “Clean / Purge data” in Docker Desktop → Troubleshoot removes "
+                   "everything."),
+        "wsl": ("Linux in Windows (WSL)",
+                "The drives of the installed Linux distributions. The file grows but does not shrink by itself. "
+                "Removing a distribution deletes all of its files."),
+        "ai_models": ("AI models",
+                      "Models downloaded by Ollama, LM Studio, Hugging Face and similar programs. Delete the ones "
+                      "you do not use in the program itself; “ollama list” and “ollama rm” do it for Ollama."),
+        "android": ("Android tools and emulators",
+                    "Virtual phones and system images. Remove the ones you do not need in Android Studio: Device "
+                    "Manager and SDK Manager."),
+        "npm": ("npm cache", "Packages already downloaded. npm downloads them again when needed."),
+        "yarn": ("Yarn cache", "Packages already downloaded. Yarn downloads them again when needed."),
+        "pnpm": ("pnpm store",
+                 "The command removes packages no project uses. Do not delete the folder by hand: projects link to "
+                 "its files."),
+        "pip": ("pip cache", "Python packages already downloaded. pip downloads them again when needed."),
+        "uv": ("uv cache",
+               "The command removes entries that are no longer used. The rest speeds up new Python environments."),
+        "conda": ("conda cache", "The command removes archives and packages no environment uses."),
+        "nuget": ("NuGet packages", ".NET packages of all projects. They are downloaded again at the next build."),
+        "gradle": ("Gradle cache",
+                   "Libraries and Gradle versions of Java and Android projects. They are downloaded again at the "
+                   "next build. Close the development tools before deleting them."),
+        "maven": ("Maven repository",
+                  "Libraries of Java projects. They are downloaded again, except the ones you built and installed "
+                  "into it yourself."),
+        "cargo": ("Cargo cache", "Libraries of Rust projects. They are downloaded again at the next build."),
+        "go": ("Go cache",
+               "Modules and build results of Go projects. They are downloaded and built again when needed."),
+        "test_browsers": ("Browsers for tests",
+                          "Browsers that Playwright and Puppeteer download for automated tests. Every version stays "
+                          "after an update; the ones needed are downloaded again."),
+        "jetbrains": ("JetBrains data",
+                      "Indexes, caches and plugins of IntelliJ IDEA, PyCharm and others. Folders of old versions "
+                      "remain after updates: Help → Delete Leftover IDE Directories in the program removes them."),
+        "node_modules": ("node_modules in projects",
+                         "Libraries of JavaScript projects; such folders on this drive: {n}. In projects you no "
+                         "longer work on they can be deleted: “npm install” brings them back."),
+        "venv": ("Python environments",
+                 "Virtual environments of Python projects; on this drive: {n}. An environment can be created again "
+                 "if the project has a list of its packages."),
     },
     "reasons": {
         "access_denied": ("Not enough rights to read some settings.",

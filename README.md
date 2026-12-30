@@ -2,7 +2,8 @@
 
 A Windows 10 and 11 tweaker for privacy, system features, File Explorer and the taskbar, with a memory limiter
 for programs such as Chrome and Discord, a troubleshooting check for lags, crashes and conflicts, an uninstaller
-that finds what programs leave behind, and a startup manager. Tick the tweaks you want, press **Apply**, and
+that finds what programs leave behind, missing components and program updates, what takes the disk space, and a
+startup manager. Tick the tweaks you want, press **Apply**, and
 press **Revert** to put the original values back.
 
 > **Beta.** This is a test version and it is not stable yet. Use it at your own risk.
@@ -14,9 +15,9 @@ On the first run SimpleTool shows its [terms of use](TERMS.md) and works only af
 They are shown again if they change; the sidebar has a link to read them at any time. What changed
 in each version is in the [changelog](CHANGELOG.md).
 
-SimpleTool goes online only when you ask it to: the **Help** menu at the top of the window has
-**Check for updates**, which asks blagotech.uk for the number of the latest version. The same
-menu has **What's new** (also shown once after an update) and **Report a problem**: bug reports go to
+SimpleTool asks blagotech.uk for the number of the latest version once a day (this can be turned off) and when you
+press **Check for updates** in the **Help** menu at the top of the window. The other things that go online are the
+buttons of the [Packages](#packages) page and the connection test of Troubleshooting. The same menu has **What's new** (also shown once after an update) and **Report a problem**: bug reports go to
 service@blagotech.uk with the PC's specifications filled in.
 
 The interface is in English, Russian and Ukrainian, with three colour themes (Navy, Midnight and
@@ -43,10 +44,10 @@ have a button that opens the right Windows tool or settings page.
 
 | Group | What is checked |
 |---|---|
-| Performance | memory use and the programs that take most, installed memory and memory Windows cannot use, one memory module, mixed modules or a kit below its rated speed, memory held by drivers (a leak), the page file and the commit limit with the low-memory warnings Windows logs, processor load and its top programs, hardware interrupts that keep a processor busy, the microcode of Intel 13th and 14th Gen processors, AMD's driver for Ryzen 9 X3D processors, the power plan, the power mode, turbo boost and processor caps, a processor that never rests and sleep taken away, the graphics driver (or none: the Microsoft Basic Display Adapter), a disabled graphics card, a monitor plugged into the processor's graphics while a graphics card is installed, a card on too few PCIe lanes, programs set to the power-saving graphics, the refresh rate, the desktop running out of video memory, startup programs and what each costs at the start, what slows the start and the shutdown of Windows (as Windows measures it), several lighting programs at once, background game recording, the network settings Xbox games need (Teredo, the IP Helper service, merged services) and IPv6 turned off, boot options that limit processors or memory, test mode, kernel debugging, a forced HPET timer, Driver Verifier and disabled graphics driver recovery, a desktop slowed down by its firmware, time since the last restart, programs and drivers with documented problems (Nahimic and Sonic Studio, the inpoutx64 driver, Killer and cFosSpeed, an old RivaTuner next to Overwolf, VMware under core isolation, unwanted "optimizers" and "repair tools") |
+| Performance | memory use and the programs that take most, installed memory and memory Windows cannot use, one memory module, mixed modules or a kit below its rated speed, memory held by drivers (a leak), the page file and the commit limit with the low-memory warnings Windows logs, processor load and its top programs, hardware interrupts that keep a processor busy, the microcode of Intel 13th and 14th Gen processors, AMD's driver for Ryzen 9 X3D processors, the power plan, the power mode, turbo boost and processor caps, a processor that never rests and sleep taken away, the graphics driver (or none: the Microsoft Basic Display Adapter), a disabled graphics card, a monitor plugged into the processor's graphics while a graphics card is installed, a card on too few PCIe lanes, programs set to the power-saving graphics, Resizable BAR turned off for a card that has it, GPU scheduling turned off (DLSS Frame Generation needs it), a network card whose speed is set by hand, the refresh rate, the desktop running out of video memory, startup programs and what each costs at the start, what slows the start and the shutdown of Windows (as Windows measures it), several lighting programs at once, background game recording, the network settings Xbox games need (Teredo, the IP Helper service, merged services) and IPv6 turned off, boot options that limit processors or memory, test mode, kernel debugging, a forced HPET timer, Driver Verifier and disabled graphics driver recovery, a desktop slowed down by its firmware, time since the last restart, programs and drivers with documented problems (Nahimic and Sonic Studio, the inpoutx64 driver, Killer and cFosSpeed, an old RivaTuner next to Overwolf, VMware under core isolation, unwanted "optimizers" and "repair tools") |
 | Drives | free space, drive health as NVMe drives and hard disks report it themselves, SSD wear (as administrator), Windows on a hard disk, eMMC, a memory card or a USB drive, TRIM turned off for an SSD, an NVMe drive on fewer PCIe lanes or an older generation than it supports, file system errors Windows found, drive and file system errors in the event log, temporary files and who fills them, the servicing log fault that fills the disk |
-| Stability | blue screens and what their stop codes usually mean, sudden shutdowns (with the power button held, or a hang while shutting down or going to sleep), program crashes and hangs and the module they crash in (overlays, the graphics driver, the drive, unstable memory or processor settings), graphics driver crashes, NVIDIA driver errors and graphics engine hangs, hardware (WHEA) errors, the last Windows Memory Diagnostic, devices with driver problems or resource conflicts, services that keep failing, important services disabled by "optimization" tools, parts of Windows removed by "debloat" tools (the Store, Windows Security, App Installer, WebView2), damaged system files (as administrator), the recovery environment turned off, WMI not answering or damaged, a clock Windows cannot synchronise, an old or missing Visual C++ runtime, the Media Feature Pack on N editions, battery wear and charge cycles, crash reports that browsers, Electron apps, Steam and game launchers keep outside the Windows log, hangs recovered without a blue screen (live kernel dumps), the dump files of blue screens and of program crashes |
-| Protection, updates and network | antivirus (none, out of date, or two at once), threats Microsoft Defender did not remove, exclusions Microsoft names as mistakes and Tamper Protection turned off, UAC, the Spectre and Meltdown mitigations, SmartScreen and the internet mark of downloaded files turned off, Microsoft Defender policies and Windows Security hidden, programs blocked from starting and tools locked by policies, security software blocked in the firewall or by untrusted certificates, the blocklist of vulnerable drivers turned off, memory integrity and its cost in games, UEFI, Secure Boot and TPM 2.0 for anti-cheats and the Secure Boot certificates of 2023, Windows Update (turned off, blocked by policies or another server, paused for months, idle, or updates that keep failing), a pending restart, the end of support of this version of Windows, IP address conflicts and a wired connection at 100 Mb/s, the firewall turned off, SMB1, Remote Desktop without Network Level Authentication or with RDP Wrapper, a proxy server, the hosts file, browser settings forced by policies, root certificates added beyond Microsoft's program, the Guest account or the built-in Administrator turned on, hidden accounts and a stored sign-in password, remote control programs, BitLocker and its recovery key |
+| Stability | blue screens and what their stop codes usually mean, sudden shutdowns (with the power button held, or a hang while shutting down or going to sleep), program crashes and hangs and the module they crash in (overlays, the graphics driver, the drive, unstable memory or processor settings), graphics driver crashes, NVIDIA driver errors and graphics engine hangs, hardware (WHEA) errors, the last Windows Memory Diagnostic, devices with driver problems or resource conflicts, services that keep failing, important services disabled by "optimization" tools, parts of Windows removed by "debloat" tools (the Store, Windows Security, App Installer, WebView2), damaged system files (as administrator), the recovery environment turned off, WMI not answering or damaged, a clock Windows cannot synchronise, an old or missing Visual C++ runtime, components the installed programs and games need and this PC lacks, environment variables (PATH without the Windows folders or too long, dead and repeated entries, a TEMP folder that does not exist, JAVA_HOME without Java or with another one than PATH starts), the Media Feature Pack on N editions, battery wear and charge cycles, crash reports that browsers, Electron apps, Steam and game launchers keep outside the Windows log, hangs recovered without a blue screen (live kernel dumps), the dump files of blue screens and of program crashes |
+| Protection, updates and network | antivirus (none, out of date, or two at once), threats Microsoft Defender did not remove, exclusions Microsoft names as mistakes and Tamper Protection turned off, UAC, the Spectre and Meltdown mitigations, SmartScreen and the internet mark of downloaded files turned off, Microsoft Defender policies and Windows Security hidden, programs blocked from starting and tools locked by policies, security software blocked in the firewall or by untrusted certificates, the blocklist of vulnerable drivers turned off, memory integrity and its cost in games, UEFI, Secure Boot and TPM 2.0 for anti-cheats and the Secure Boot certificates of 2023, Windows Update (turned off, blocked by policies or another server, paused for months, idle, or updates that keep failing), a pending restart, the end of support of this version of Windows, versions of widespread programs with known vulnerabilities (first the ones used in attacks) and versions their makers no longer fix, IP address conflicts and a wired connection at 100 Mb/s, the firewall turned off, SMB1, Remote Desktop without Network Level Authentication or with RDP Wrapper, a proxy server, the hosts file, browser settings forced by policies, root certificates added beyond Microsoft's program, the Guest account or the built-in Administrator turned on, hidden accounts and a stored sign-in password, remote control programs, BitLocker and its recovery key |
 | Live tests | half a minute of watching the PC once a second: pauses of the whole system (a thread at the highest priority that notes how late it wakes up) and the processor time drivers take in interrupts, every drive's load and answer time with the program that read and wrote most when a drive answered late, the lowest free memory and seconds of swapping, the processor at its limit, one core at 100%, its speed under load and Windows slowing it to cool it, each graphics adapter's load and video memory, programs that stop responding and what their window thread waits for (another program, a network share, the network, a lock, a deadlock) read the moment they are seen stuck; a minute of full processor load with its speed read every second (holds, settles from turbo, fades as it warms up, held back from the start; a note on battery); the drive's read speed past the cache (large reads in a row and small reads at random places: very slow, an SSD that reads like a hard disk, an NVMe drive below its class); the router and two internet addresses pinged side by side (lost pings, delay, jitter, a name lookup, the Wi-Fi signal) to tell a problem inside the home from one on the line; mapped network drives whose server does not answer |
 
 Findings are **Problem**, **Warning**, **Note** or **OK**; what could not be read is listed as **Not checked**
@@ -74,7 +75,7 @@ details; the results are grouped by page and can be ticked and applied right the
 **Tweak set** on the System snapshots page saves the applied tweaks to a file; **Apply a set…** on another PC shows
 the tweaks of that file not applied there yet and applies them after the usual restore point check.
 
-**F5** reads the page again (the overview, Troubleshooting, Programs, Startup) and **Ctrl+A** ticks every tweak of
+**F5** reads the page again (the overview, Troubleshooting, Programs, Packages, Startup, Disk space) and **Ctrl+A** ticks every tweak of
 the page.
 
 ## Programs
@@ -135,6 +136,27 @@ one signed in, it says so instead of listing that account's apps.
 Programs installed for every account are removed with administrator rights, and those installed for one
 account without them.
 
+## Packages
+
+The **Packages** page has three views.
+
+**Missing components** reads the installed programs, the games of Steam and Epic Games, and the programs with a
+Start menu shortcut: which libraries each exe loads at its start (its import table and those of the libraries next
+to it), which .NET its `runtimeconfig.json` asks for, and whether Windows finds them. Only libraries of known
+packages are judged: Visual C++ 2005 to 2026, .NET and ASP.NET Core, .NET Framework 3.5, the DirectX runtime of June
+2010, OpenAL and PhysX. A missing one is named with the programs that need it and installed with one button; under it
+is the list of what is installed, who uses it and whether it still gets fixes. Nothing is started and nothing goes
+online for this. A game that was only unpacked is in no list: **Add a folder**.
+
+**Program updates** asks winget, the package manager of Windows, for newer versions of the installed programs, only
+when you press the button. Update one, or tick several and update them one after another in a window that shows each
+program's state. Versions with a known vulnerability come first; test versions and new main versions are marked, and
+**Select all** leaves them out. **Hide** skips one version until the next one comes out. SimpleTool installs only
+from winget's own catalogue, which checks every download, and asks for a restore point first.
+
+**Windows and drivers** shows the updates and drivers Windows Update has for this PC and has not installed.
+SimpleTool only lists them; the buttons open the right page of Settings.
+
 ## Startup
 
 The **Startup** page lists the programs that start when you sign in, from the same places Task Manager reads: the
@@ -152,6 +174,15 @@ start for every account are changed with administrator rights; tasks a policy se
 An entry whose file is gone starts nothing: it is listed first with **Remove entry**. A registry value is saved to
 `%LOCALAPPDATA%\SimpleTool\startup-removed.json` before it is deleted, and a shortcut goes to the Recycle Bin.
 Troubleshooting's startup findings open this page.
+
+## Disk space
+
+The **Disk space** page reads the names and sizes of all files on a drive (a million files take about a quarter of a
+minute on an SSD) and sorts what it finds: what can be cleared (temporary files, caches of browsers, games and
+development tools, crash dumps), what is yours to decide (the Recycle Bin, phone backups, recordings, Docker, AI
+models, emulators) and what Windows needs. Every place says what it is and has the tool or the official command that
+frees it properly. Under them are the largest other folders and the largest files. Sizes are what files really take:
+files that are only in the cloud count as nothing, links are not counted twice. SimpleTool deletes nothing here.
 
 ## Memory limiter
 
