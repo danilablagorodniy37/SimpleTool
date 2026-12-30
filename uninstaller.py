@@ -367,6 +367,9 @@ def icon_png(path, index=0, size=32):
 
 # --- Running the uninstaller ---
 
+# Seconds a program without a window that the uninstaller left running is waited for: after the program's entry has
+# gone, and while it is still there (a silent uninstaller may take its time)
+LEFT_RUNNING, LEFT_RUNNING_ENTRY = 20, 180
 JOB_PROCESSES = 1024  # ids read at once: no uninstaller runs that many programs
 
 
@@ -421,6 +424,25 @@ def _bystander(path, program, browser=""):
     return bool(name) and (name in BYSTANDERS or name == browser) and not _inside(path, _own_folders(program))
 
 
+def _has_window(pids):
+    """Whether one of the processes shows a window: an uninstaller that still asks or reports something."""
+    user32, found, wanted = ctypes.WinDLL("user32"), [], set(pids)
+    kind = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [kind, wintypes.LPARAM]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+
+    def visit(hwnd, _):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in wanted and user32.IsWindowVisible(hwnd):
+            found.append(pid.value)
+        return not found
+
+    user32.EnumWindows(kind(visit), 0)
+    return bool(found)
+
+
 def uninstall_command(program):
     """The command line that starts the program's uninstaller. Windows Installer products are removed with
     msiexec /x: their entries often say /i, which opens the "change or repair" screen instead. Entries written as
@@ -434,8 +456,9 @@ def uninstall_command(program):
 def run_uninstaller(program):
     """Runs the program's uninstaller and waits until it and every program it started have finished: Inno Setup and
     NSIS uninstallers copy themselves to the temporary folder, start the copy and quit at once. They run in a job
-    object, which knows them all. A browser or Explorer the uninstaller left open is not waited for. Returns the exit
-    code of the uninstaller itself, None when the user did not let it start."""
+    object, which knows them all. A browser or Explorer the uninstaller left open is not waited for, nor for long a
+    program it left running in the background. Returns the exit code of the uninstaller itself, None when the user
+    did not let it start."""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -457,8 +480,18 @@ def run_uninstaller(program):
             kernel32.AssignProcessToJobObject(job, int(process._handle))
         ctypes.windll.ntdll.NtResumeProcess(wintypes.HANDLE(int(process._handle)))
         process.wait()
-        browser = _default_browser()
-        while job and any(not _bystander(_process_path(pid), program, browser) for pid in _job_pids(kernel32, job)):
+        # Since when nothing shows a window, and since when the program's entry is gone
+        browser, quiet, gone = _default_browser(), time.monotonic(), None
+        while job:
+            pids = [pid for pid in _job_pids(kernel32, job) if not _bystander(_process_path(pid), program, browser)]
+            if not pids:
+                break
+            now = time.monotonic()
+            gone = None if engine.key_exists(program.key) else gone or now
+            if _has_window(pids):
+                quiet = now
+            elif now - quiet > LEFT_RUNNING_ENTRY or gone and now - max(quiet, gone) > LEFT_RUNNING:
+                break
             time.sleep(JOB_POLL)
         return process.returncode
     finally:

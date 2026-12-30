@@ -164,7 +164,9 @@ CRASH_LOCATIONS = [
 # Windows Error Reporting keeps a folder per report; its name starts with the kind and the program
 WER_QUEUES = [r"%ProgramData%\Microsoft\Windows\WER\ReportQueue", r"%ProgramData%\Microsoft\Windows\WER\ReportArchive",
               r"%LocalAppData%\Microsoft\Windows\WER\ReportQueue", r"%LocalAppData%\Microsoft\Windows\WER\ReportArchive"]
-WER_KINDS = ("AppCrash", "AppHang", "Critical", "NonCritical")
+# (AppCrash_game.exe_<hash>_..., Windows shortens a long name), then hashes. The kinds Critical and NonCritical are
+# mostly failed updates and the like, a crash only with a program's name
+WER_REPORT = re.compile(r"(AppCrash|AppHang|Critical)_(.+?)_[0-9a-f]{8,}(_|$)", re.IGNORECASE)
 # Where Windows Error Reporting writes its local dumps (the LocalDumps key), for the user and for services
 LOCAL_DUMPS_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
 LOCAL_DUMP_FOLDERS = [r"%LocalAppData%\CrashDumps",
@@ -227,7 +229,7 @@ SUPPORT_ENDS = {
     28000: ("26H1", datetime.date(2028, 3, 14), datetime.date(2029, 3, 13)),
 }
 SUPPORT_WARN_DAYS = 60
-LONG_EDITIONS = ("Enterprise", "Education", "IoTEnterprise")  # 36 months instead of 24 (by EditionID prefix)
+LONG_EDITIONS = ("Enterprise", "Education", "IoTEnterprise", "ServerRdsh")  # 36 months instead of 24 (by EditionID prefix)
 
 # Addresses Windows needs: blocked in the hosts file, they break Windows Update, the Store, activation, sign-in,
 # Xbox, Defender updates, the clock or the "connected to the internet" check. Blocking telemetry is fine
@@ -247,17 +249,22 @@ DISCRETE_NAMES = re.compile(r"\bRX \d|\bRX Vega (56|64)\b|Radeon Pro|Radeon VII|
 OLD_DRIVER_DAYS = 548  # a year and a half: the makers release new drivers every month or two
 # NVIDIA drivers before 581.94 lose up to half the FPS in some games after the October 2025 Windows update
 NVIDIA_FIXED = 581.94
+# Older branches for older cards go on under lower numbers: a build made after the fix is not judged, nor the last
+# branch for cards that get no newer driver
+NVIDIA_FIXED_SINCE, NVIDIA_LEGACY = datetime.date(2025, 12, 1), 476
 NVIDIA_SLOW_FROM = 6899  # the update revision of that Windows update on builds 26100 and 26200
 VIRTUAL_MACHINES = re.compile(r"virtual machine|vmware|virtualbox|qemu|kvm|parallels|xen", re.IGNORECASE)
 
 # Intel 13th and 14th Gen desktop processors of the Raptor Lake die (model 183) degrade with old microcode
 # ("Vmin shift"); 0x12B fixed the cause in September 2024, 0x12F is newer still
-RAPTOR_NAME = re.compile(r"1[34]th Gen Intel\(R\) Core\(TM\) i[579]-1[34]\d{3}(K|KF|KS|F)?\b")
+# The 14th Gen does not say so in its name: "Intel(R) Core(TM) i9-14900K"
+RAPTOR_NAME = re.compile(r"(?:1[34]th Gen )?Intel\(R\) Core\(TM\) i[579]-1[34]\d{3}(K|KF|KS|F)?\b")
 RAPTOR_MODEL = 183
 RAPTOR_FIXED, RAPTOR_LATEST = 0x12B, 0x12F
 # Ryzen 9 X3D processors have two core dies, one with the extra cache: games go there through AMD's driver and
 # the Xbox Game Bar
-X3D_DUAL = re.compile(r"Ryzen 9 \d{4}X3D", re.IGNORECASE)
+# (the X3D2 has it on both, so nothing needs to go anywhere)
+X3D_DUAL = re.compile(r"Ryzen 9 \d{4}X3D\b", re.IGNORECASE)
 
 # Memory modules: the rated speed some makers write into the part number, when the speed Windows reports is lower
 RATED_SPEED = [
@@ -267,6 +274,8 @@ RATED_SPEED = [
     (re.compile(r"^BL\d+G(\d\d)C"), lambda m: int(m.group(1)) * 100),  # Crucial Ballistix: BL8G36C16U4B
     (re.compile(r"(\d{4})HC\d"), lambda m: int(m.group(1))),  # TeamGroup: TF3D416G3600HC18J
 ]
+# Intel's N100 and its family (mini PCs) have a single memory channel anyway
+ONE_CHANNEL = re.compile(r"Intel.*\bN(95|97|[123][05][05])\b", re.IGNORECASE)
 DIMM, SODIMM = 8, 12  # Win32_PhysicalMemory.FormFactor
 
 # Device Manager problem codes with their own explanation; others show the number
@@ -330,6 +339,7 @@ ANTI_CHEAT_TPM = ("vgk", "vgc")  # Riot Vanguard: refuses to start on Windows 11
 STORE_APP = re.compile(r"^[0-9A-Z]{12}-")
 UPDATE_ERRORS_IGNORED = ("0x80073D02",)
 UPDATE_FAMILIES_IGNORED = ("security intelligence update",)
+DEFENDER_UPDATE = "KB2267602"  # the same in the other languages of Windows
 PER_USER_SERVICE = re.compile(r"_[0-9a-f]{4,}$", re.IGNORECASE)  # "Clipboard User Service_4a3b1"
 SERVICES_IGNORED = ("luafv",)  # fails at every start when UAC is off: that is reported by itself
 SHUTDOWN_GRACE = datetime.timedelta(minutes=2)  # services that stop badly while Windows shuts down
@@ -964,7 +974,8 @@ def drives():
 
 
 def folder_size(path, budget=TEMP_BUDGET):
-    """{"size": bytes, "files": count, "partial": whether the time ran out first}. Links are not followed."""
+    """{"size": bytes, "files": count, "partial": whether the time ran out first}. Links and junctions are not
+    followed: what they point to lies somewhere else."""
     size, files, stack, deadline = 0, 0, [path], time.monotonic() + budget
     while stack:
         if time.monotonic() > deadline:
@@ -973,6 +984,8 @@ def folder_size(path, budget=TEMP_BUDGET):
             with os.scandir(stack.pop()) as entries:
                 for entry in entries:
                     try:
+                        if entry.is_junction():
+                            continue
                         if entry.is_dir(follow_symlinks=False):
                             stack.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
@@ -1002,6 +1015,8 @@ def temp_report(path, budget=TEMP_BUDGET):
             partial = True
             break
         try:
+            if entry.is_junction():
+                continue
             if entry.is_dir(follow_symlinks=False):
                 sub = folder_size(entry.path, max(0.05, deadline - time.monotonic()))
                 partial = partial or sub["partial"]
@@ -2117,6 +2132,15 @@ def _tally(found, name, kind, folder, stamps, since):
             entry["newest"] = moment
 
 
+def wer_program(folder):
+    """The program whose crash or hang a report folder of Windows Error Reporting is about, or None."""
+    found = WER_REPORT.match(folder)
+    if not found:
+        return None
+    program = re.sub(r"\.(e|ex)?$", ".exe", found.group(2))  # shortened by Windows in the middle of ".exe"
+    return program if found.group(1).lower() != "critical" or program.lower().endswith(".exe") else None
+
+
 def crash_files(now=None):
     """Crash reports programs keep themselves, and the reports of Windows Error Reporting on disk:
     [{"name", "kind", "folder", "recent", "total", "newest", "size"}], one per program that has a report folder."""
@@ -2138,9 +2162,8 @@ def crash_files(now=None):
         except OSError:
             continue
         for report in reports:
-            kind, _, rest = report.name.partition("_")
-            program = rest.split("_")[0]
-            if kind not in WER_KINDS or not program:
+            program = wer_program(report.name)
+            if not program:
                 continue
             try:
                 moment = datetime.datetime.fromtimestamp(report.stat(follow_symlinks=False).st_mtime)
@@ -2296,7 +2319,10 @@ def software():
 POWERSHELL_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+$PSDefaultParameterValues['Get-CimInstance:OperationTimeoutSec'] = 30
 $r = @{}
+# What has been read so far, as one line: a later part that hangs does not take it along
+function Report { if ($r.Count) { [Console]::Out.WriteLine(($r | ConvertTo-Json -Depth 5 -Compress)); $r.Clear() } }
 function Pick($found) {
   return ,@($found | ForEach-Object {
     $p = $_.Properties
@@ -2367,7 +2393,7 @@ try {
 try { $r.image = [string](Repair-WindowsImage -Online -CheckHealth).ImageHealthState } catch {}
 try { $d = Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpComputerStatus
   $r.defender = @{ mode = [string]$d.AMRunningMode; realtime = [bool]$d.RealTimeProtectionEnabled;
-                   tamper = [bool]$d.IsTamperProtected } } catch {}
+                   tamper = $d.IsTamperProtected } } catch {}
 # Certificates marked as untrusted: malware puts antivirus makers' there so their programs cannot start
 try { $r.disallowed = @(Get-ChildItem Cert:/LocalMachine/Disallowed, Cert:/CurrentUser/Disallowed |
   ForEach-Object { [string]$_.Subject }) } catch {}
@@ -2380,7 +2406,8 @@ catch { $code = $_.Exception.ErrorCode; if (-not $code) { $code = $_.Exception.H
 try { $r.disk_paths = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_Disk |
   ForEach-Object { @{ number = [int]$_.Number; path = [string]$_.Path } }) } catch {}
 try { $r.volumes = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_Volume |
-  Where-Object { $_.DriveLetter } | ForEach-Object { @{ drive = [string]$_.DriveLetter; health = [int]$_.HealthStatus } })
+  Where-Object { $_.DriveLetter } | ForEach-Object { @{ drive = [string]$_.DriveLetter; health = [int]$_.HealthStatus;
+    status = @($_.OperationalStatus | ForEach-Object { [int]$_ }) } })
 } catch {}
 try { $r.dirty = @(Get-CimInstance -Query 'SELECT DriveLetter, DirtyBitSet FROM Win32_Volume WHERE DriveLetter IS NOT NULL' |
   Where-Object { $_.DirtyBitSet } | ForEach-Object { [string]$_.DriveLetter }) } catch {}
@@ -2438,16 +2465,17 @@ try { $r.update_events = Events @{ LogName = 'System'; ProviderName = 'Microsoft
   Id = 19, 20; StartTime = $since } } catch {}
 try { $r.memory_tests = Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results';
   Id = 1101, 1102, 1201, 1202 } 5 } catch {}
-try { $r.live_events = ,@((Events @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001;
+try { $r.live_events = @((Events @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001;
   StartTime = $since }) | Where-Object { $_.args.Count -gt 5 -and $_.args[2] -eq 'LiveKernelEvent' }) } catch {}
 try { $r.whea = Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Level = 1, 2, 3;
   StartTime = $since } } catch {}
-try { $r.app_events = Events @{ LogName = 'Application'; Id = 1000, 1002;
+try { $r.app_events = Events @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; Id = 1000, 1002;
   StartTime = (Get-Date).AddDays(-%(app_days)d) } } catch {}
-$r | ConvertTo-Json -Depth 5 -Compress
+Report
 """ % {"event_days": EVENT_DAYS, "app_days": APP_EVENT_DAYS, "service_days": SERVICE_DAYS,
        "throttle_days": THROTTLE_DAYS, "disk_providers": "', '".join(DISK_PROVIDERS), "perf_days": PERF_DAYS,
        "time_days": TIME_DAYS}
+POWERSHELL_SCRIPT = re.sub(r"(?m)^(?=try \{)", "Report\n", POWERSHELL_SCRIPT)  # before each part
 
 EVENT_KEYS = ("events", "disk_events", "nvidia_events", "throttle_events", "shutdowns", "service_events",
               "update_events", "memory_tests", "live_events", "whea", "app_events", "time_events")
@@ -2479,19 +2507,23 @@ def start_powershell():
 
 
 def finish_powershell(process, timeout=POWERSHELL_TIMEOUT):
-    """The facts the script found: only the parts it could read."""
+    """The facts the script found: only the parts it could read, and in the time it has."""
     try:
         out, _ = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         process.kill()
-        process.communicate()
-        return {}
-    try:
-        raw = json.loads(out.decode("utf-8", errors="replace").strip().lstrip("\ufeff") or "{}")
-    except ValueError:
-        return {}
-    if not isinstance(raw, dict):
-        return {}
+        try:
+            out, _ = process.communicate(timeout=10)  # what it had sent before
+        except subprocess.TimeoutExpired:
+            return {}
+    raw = {}
+    for line in (out or b"").decode("utf-8", errors="replace").split("\n"):
+        try:
+            part = json.loads(line.strip().lstrip("\ufeff") or "{}")
+        except ValueError:  # cut off in the middle
+            continue
+        if isinstance(part, dict):
+            raw.update(part)
     facts = {}
     for key in ("disks", "devices", "antivirus", "video", "modules", "wear", "adapters"):
         if key in raw:
@@ -2519,7 +2551,7 @@ def finish_powershell(process, timeout=POWERSHELL_TIMEOUT):
     defender = raw.get("defender")
     if isinstance(defender, dict) and defender.get("mode"):
         facts["defender"] = {"mode": str(defender["mode"]), "realtime": bool(defender.get("realtime")),
-                             "tamper": bool(defender.get("tamper"))}
+                             "tamper": defender.get("tamper") if isinstance(defender.get("tamper"), bool) else None}
     for key in ("disallowed", "dirty"):
         if key in raw:
             facts[key] = [str(item) for item in _list(raw[key]) if item]
@@ -2568,8 +2600,12 @@ WATCH_SECONDS = 30        # long enough to catch a pause or a drive answering la
 STRESS_SECONDS = 60       # a processor held back by heat or a power limit shows it within a minute of full load
 STRESS_BUFFER = 32 * MB   # hashing this much at a time keeps a core busy between two steps of Python
 PING_ROUNDS, PING_GAP, PING_TIMEOUT_MS, PING_BUDGET = 60, 0.25, 1000, 25  # about 20 s; lost pings cannot stretch it
+IF_ETHERNET, IF_WIFI = 6, 71  # interface types (IANA)
+TUNNEL_TYPES = (23, 53, 131)  # dial-up and VPN of Windows (PPP), virtual (WireGuard and most VPNs), tunnel
+TUNNEL_NAMES = re.compile(r"\bTAP-|\bVPN\b|wintun|wireguard|tunnel", re.IGNORECASE)  # some call themselves Ethernet
 INTERNET_HOSTS = ("1.1.1.1", "8.8.8.8")  # two public resolvers: an address that answers everywhere
 READ_CHUNK, READ_SECONDS, READ_LIMIT = 4 * MB, 2.0, 2 * GB  # large reads in a row
+RANDOM_SECONDS, RANDOM_MIN = 6, 20  # a busy or failing drive is slow enough to stop earlier, after so many reads
 RANDOM_READS, RANDOM_READ = 150, 4096  # small reads at random places: the time one takes tells the kind of drive
 LARGE_FILE_MIN, LARGE_FILES_TOTAL = 16 * MB, 512 * MB  # files read without administrator rights
 PAUSE_HITCH_MS, PAUSE_STALL_MS = 100, 500  # the whole system standing still: felt as a hitch; as a freeze
@@ -2589,9 +2625,10 @@ VRAM_FULL, VRAM_MIN, GPU_FULL, GPU_FULL_SHARE = 0.95, GB, 95, 0.5
 THROTTLE_HELD_BACK, THROTTLE_DROP, THROTTLE_SETTLE = 60, 25, 12  # % of rated at the end; % drop from the start
 THROTTLE_LIGHT = 70  # % load the test must reach to say anything
 SPEED_VERY_SLOW, SSD_SLOW_SEQ, SSD_SLOW_MS, NVME_CLASS, SATA_CLASS = 60, 150, 2.0, 700, 250  # MB/s, ms
-ROUTER_LOSS, ROUTER_WORST_MS, ROUTER_JITTER_MS = 1, 100, 15
+ROUTER_LOST, ROUTER_WORST_MS, ROUTER_JITTER_MS = 2, 100, 15
 LINE_LOSS, LINE_WORST_MS, LINE_JITTER_MS = 2, 300, 20
 DNS_SLOW_MS, WIFI_WEAK = 500, 50
+LANMAN = 0x20000  # ProviderType of a drive mapped by Windows' own file sharing
 SHARE_TIMEOUT = 1.5  # seconds a file server has to answer
 
 # The performance counters by their English names, which work on every language of Windows
@@ -2637,10 +2674,15 @@ class _CounterItem(ctypes.Structure):  # PDH_FMT_COUNTERVALUE_ITEM_W
     _fields_ = [("name", wintypes.LPWSTR), ("value", _CounterValue)]
 
 
+class _RawItem(ctypes.Structure):  # PDH_RAW_COUNTER_ITEM_W with its PDH_RAW_COUNTER
+    _fields_ = [("name", wintypes.LPWSTR), ("status", wintypes.DWORD), ("time", wintypes.FILETIME),
+                ("first", ctypes.c_longlong), ("second", ctypes.c_longlong), ("multi", wintypes.DWORD)]
+
+
 def _pdh():
     pdh = ctypes.WinDLL("pdh", use_last_error=True)
     for name in ("PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData", "PdhGetFormattedCounterValue",
-                 "PdhGetFormattedCounterArrayW", "PdhCloseQuery"):
+                 "PdhGetFormattedCounterArrayW", "PdhGetRawCounterArrayW", "PdhCloseQuery"):
         getattr(pdh, name).restype = ctypes.c_uint32  # PDH_STATUS, compared with the unsigned error codes
     pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
     pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_size_t,
@@ -2650,6 +2692,8 @@ def _pdh():
                                                 ctypes.POINTER(_CounterValue)]
     pdh.PdhGetFormattedCounterArrayW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
                                                  ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    pdh.PdhGetRawCounterArrayW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD),
+                                           ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
     pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
     return pdh
 
@@ -2666,6 +2710,7 @@ class Sampler:
         self.pdh = _pdh()
         self.query = ctypes.c_void_p()
         self.counters, self.missing, self.names = {}, [], {}
+        self.readings = (None, None)  # the processes at the last two collect() calls: (time, {pid: ...})
         self.cores = os.cpu_count() or 1
         if self.pdh.PdhOpenQueryW(None, 0, ctypes.byref(self.query)) != 0:
             raise OSError("the performance counters could not be opened")
@@ -2682,7 +2727,11 @@ class Sampler:
             self.query = None
 
     def collect(self):
-        return self.pdh.PdhCollectQueryData(self.query) == 0
+        if self.pdh.PdhCollectQueryData(self.query) != 0:
+            return False
+        if "process_id" in self.counters:
+            self.readings = (self.readings[1], (time.perf_counter(), self.read_processes()))
+        return True
 
     def value(self, key):
         handle = self.counters.get(key)
@@ -2709,6 +2758,32 @@ class Sampler:
             return {}
         items = ctypes.cast(buffer, ctypes.POINTER(_CounterItem))
         return {items[i].name: items[i].value.value for i in range(count.value) if items[i].value.status in (0, 1)}
+
+    def raw(self, key):
+        """[(instance, raw value)] of a counter with a wildcard instance, in Windows' order. Many processes share a
+        name (every Chrome process is "chrome"), so an array by name would keep only one of them."""
+        handle = self.counters.get(key)
+        size, count = wintypes.DWORD(), wintypes.DWORD()
+        if not handle or self.pdh.PdhGetRawCounterArrayW(handle, ctypes.byref(size), ctypes.byref(count),
+                                                         None) != PDH_MORE_DATA:
+            return []
+        buffer = ctypes.create_string_buffer(size.value)
+        if self.pdh.PdhGetRawCounterArrayW(handle, ctypes.byref(size), ctypes.byref(count), buffer) != 0:
+            return []
+        items = ctypes.cast(buffer, ctypes.POINTER(_RawItem))
+        return [(items[i].name, items[i].first if items[i].status in (0, 1) else None) for i in range(count.value)]
+
+    def read_processes(self):
+        """{pid: (name, processor time in 100 ns, bytes read and written)} of every process, both since it started.
+        One reading holds all processes in the same order in each of its counters."""
+        cpu, io, found = self.raw("process_cpu"), self.raw("process_io"), {}
+        for i, (instance, pid) in enumerate(self.raw("process_id")):
+            if not pid or instance == "_Total":  # the totals and Idle
+                continue
+            name = process_title(re.sub(r"#\d+$", "", instance).lower())
+            found[int(pid)] = (name, *(rows[i][1] if i < len(rows) and rows[i][0] == instance else None
+                                       for rows in (cpu, io)))
+        return found
 
     def thermal(self):
         """(the hottest thermal zone in °C or None, the lowest passive cooling limit in % or None). Desktops often
@@ -2744,25 +2819,30 @@ class Sampler:
                 for luid in set(memory) | set(load)}
 
     def processes(self, own_pid):
-        """((name, % of the processor), (name, MB/s read and written)) of the busiest programs, SimpleTool itself
-        left out, and {pid: name} of every process."""
-        ids, cpu, io = self.array("process_id"), self.array("process_cpu"), self.array("process_io")
-        names, top_cpu, top_io = {}, None, None
-        for instance, pid in ids.items():
-            if instance in ("_Total", "Idle"):
+        """((name, % of the processor), (name, MB/s read and written)) of the busiest programs between the last two
+        readings, with all processes of a program together and SimpleTool itself left out; None before the second
+        reading. Keeps {pid: name} of every process in self.names."""
+        before, after = self.readings
+        if not after:
+            return None, None
+        self.names = {pid: process[0] for pid, process in after[1].items()}
+        if not before or after[0] <= before[0]:
+            return None, None
+        seconds, cpu, io = after[0] - before[0], {}, {}
+        for pid, (name, cpu_now, io_now) in after[1].items():
+            old = before[1].get(pid)
+            if pid == own_pid or not old or old[0] != name:  # a process that has just started has no rate yet
                 continue
-            pid, name = int(pid), process_title(instance.split("#")[0].lower())
-            names[pid] = name
-            if pid == own_pid:
-                continue
-            share = _clamp((cpu.get(instance) or 0) / self.cores)
-            if top_cpu is None or share > top_cpu[1]:
-                top_cpu = (name, share)
-            rate = (io.get(instance) or 0) / MB
-            if top_io is None or rate > top_io[1]:
-                top_io = (name, rate)
-        self.names = names
-        return top_cpu, top_io
+            for totals, new, last in ((cpu, cpu_now, old[1]), (io, io_now, old[2])):
+                if new is not None and last is not None:
+                    totals[name] = totals.get(name, 0) + max(0, new - last)
+
+        def top(totals, scale):
+            name = max(totals, key=totals.get, default=None)
+            return (name, totals[name] / scale / seconds) if name else None
+
+        top_cpu = top(cpu, 10_000_000 / 100 * self.cores)
+        return top_cpu and (top_cpu[0], _clamp(top_cpu[1])), top(io, MB)
 
     def tick(self, own_pid):
         """One reading of the whole PC: plain values, None where this PC has no counter for it."""
@@ -2784,6 +2864,30 @@ class Sampler:
                 "top_cpu": top_cpu, "top_io": top_io}
 
 
+def _set_priority(priority):
+    """The priority of the calling thread. The types are needed: a thread's handle does not fit the C int ctypes
+    passes otherwise."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentThread.restype = wintypes.HANDLE
+    kernel32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+    return bool(kernel32.SetThreadPriority(kernel32.GetCurrentThread(), priority))
+
+
+def _awake_clock():
+    """A function that gives the seconds Windows has been running without the time the PC slept."""
+    try:
+        query = ctypes.WinDLL("kernelbase").QueryUnbiasedInterruptTimePrecise
+    except (OSError, AttributeError):
+        return time.perf_counter
+    query.argtypes, query.restype = [ctypes.POINTER(ctypes.c_ulonglong)], None
+
+    def clock():
+        now = ctypes.c_ulonglong()
+        query(ctypes.byref(now))
+        return now.value / 10_000_000
+    return clock
+
+
 class _PauseWatch(threading.Thread):
     """Sleeps 10 ms at a time at the highest priority and notes how late it wakes up. Nothing outranks it, so when it
     is held up for 100 ms or more the whole system stood still: a driver, the firmware or failing hardware."""
@@ -2793,12 +2897,12 @@ class _PauseWatch(threading.Thread):
         self.stopping, self.worst, self.lock = False, 0.0, threading.Lock()
 
     def run(self):
-        kernel32 = ctypes.windll.kernel32
-        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), 15)  # THREAD_PRIORITY_TIME_CRITICAL
-        last = time.perf_counter()
+        _set_priority(15)  # THREAD_PRIORITY_TIME_CRITICAL
+        clock = _awake_clock()
+        last = clock()
         while not self.stopping:
             time.sleep(0.01)
-            now = time.perf_counter()
+            now = clock()
             late, last = (now - last - 0.01) * 1000, now
             with self.lock:
                 self.worst = max(self.worst, late)
@@ -2872,7 +2976,12 @@ class _Privileges(ctypes.Structure):  # TOKEN_PRIVILEGES with one entry
 def enable_debug_privilege():
     """SeDebugPrivilege for this process, so the wait chains of programs running as administrator can be read too.
     Only an administrator has it to turn on; nothing happens otherwise."""
-    advapi32, kernel32 = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.windll.kernel32
+    advapi32, kernel32 = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.AdjustTokenPrivileges.argtypes = [wintypes.HANDLE, wintypes.BOOL, ctypes.c_void_p, wintypes.DWORD,
+                                               ctypes.c_void_p, ctypes.c_void_p]
     token = wintypes.HANDLE()
     if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x28, ctypes.byref(token)):
         return False  # TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY
@@ -2880,8 +2989,9 @@ def enable_debug_privilege():
         privileges = _Privileges(1, _Luid(), 2)  # SE_PRIVILEGE_ENABLED
         if not advapi32.LookupPrivilegeValueW(None, "SeDebugPrivilege", ctypes.byref(privileges.luid)):
             return False
-        advapi32.AdjustTokenPrivileges(token, False, ctypes.byref(privileges), 0, None, None)
-        return ctypes.get_last_error() == 0
+        ctypes.set_last_error(0)
+        return bool(advapi32.AdjustTokenPrivileges(token, False, ctypes.byref(privileges), 0, None, None)) \
+            and ctypes.get_last_error() == 0  # ERROR_NOT_ALL_ASSIGNED: the account does not have it
     finally:
         kernel32.CloseHandle(token)
 
@@ -2965,6 +3075,15 @@ def gpu_adapters():
     return found
 
 
+def _wait_for_reading(start, i):
+    """Sleeps until reading i, a second after the one before it. Returns the start to count from: after a stall it
+    moves on, because readings taken at once to catch up would measure milliseconds, not seconds."""
+    wait = start + i - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    return start if wait > -0.5 else start - wait
+
+
 def busiest_disk(tick):
     """(name, load %, ms per request) of the busiest drive in a tick, or None."""
     disks = tick.get("disks") or {}
@@ -2989,9 +3108,7 @@ def watch(seconds=WATCH_SECONDS):
         sampler.collect()
         start = time.monotonic()
         for i in range(1, seconds + 1):
-            wait = start + i - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
+            start = _wait_for_reading(start, i)
             sampler.collect()
             tick = sampler.tick(os.getpid())
             tick["pause_ms"] = pause.pop()
@@ -3025,14 +3142,12 @@ def stress(seconds=STRESS_SECONDS, threads=None):
     """Full processor load for a while, with its speed read every second: a processor held back by heat or a power
     limit falls below its rated speed, or fades as it warms up. The load is hashing in memory: nothing is written."""
     threads = threads or os.cpu_count() or 1
-    buffer = os.urandom(STRESS_BUFFER)
-    end = time.monotonic() + seconds
+    buffer, finished = os.urandom(STRESS_BUFFER), threading.Event()
 
     def burn():
-        kernel32 = ctypes.windll.kernel32
-        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), -1)  # below normal: the window and the readings first
+        _set_priority(-1)  # below normal: the window and the readings first
         digest = hashlib.sha256()
-        while time.monotonic() < end:
+        while not finished.is_set():  # until the last reading, which a stall can put off
             digest.update(buffer)
 
     sampler, ticks = Sampler(STRESS_COUNTERS), []
@@ -3043,16 +3158,16 @@ def stress(seconds=STRESS_SECONDS, threads=None):
             worker.start()
         start = time.monotonic()
         for i in range(1, seconds + 1):
-            wait = start + i - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
+            start = _wait_for_reading(start, i)
             sampler.collect()
             temperature, passive = sampler.thermal()
             ticks.append({"load": _clamp(sampler.value("cpu_time")), "speed": sampler.value("speed"),
                           "temperature": temperature, "passive": passive})
+        finished.set()
         for worker in workers:
             worker.join(timeout=5)
     finally:
+        finished.set()
         sampler.close()
     return {"seconds": len(ticks), "threads": threads, "ticks": ticks}
 
@@ -3102,8 +3217,11 @@ def measure_reads(kernel32, sources, buffer, source):
         return None
     handle, size = sources[0]
     places = (size - RANDOM_READ) // RANDOM_READ
-    latencies = []
-    for _ in range(RANDOM_READS):
+    latencies, begun = [], time.perf_counter()
+    for i in range(RANDOM_READS):
+        spent = time.perf_counter() - begun
+        if spent > RANDOM_SECONDS and i >= RANDOM_MIN or spent > 5 * RANDOM_SECONDS:
+            break
         kernel32.SetFilePointerEx(handle, random.randrange(places) * RANDOM_READ, None, 0)
         moment = time.perf_counter()
         if kernel32.ReadFile(handle, buffer, RANDOM_READ, ctypes.byref(done), None) and done.value:
@@ -3149,14 +3267,24 @@ def disk_speed(number, admin):
         kernel32.VirtualFree(buffer, 0, 0x8000)  # MEM_RELEASE
 
 
-def gateway():
-    """The IPv4 address of the router (the next hop towards the internet), or None without a route through one."""
+def internet_route():
+    """The way to the internet: {"router": the IPv4 address of the next hop, or None when there is none to ping
+    (mobile broadband, dial-up, a VPN), "kind": the type of the network interface, "tunnel": whether it is a VPN,
+    whose server is not the router at home}. None without a network."""
     iphlpapi = ctypes.WinDLL("iphlpapi")
     row = (wintypes.DWORD * 14)()  # MIB_IPFORWARDROW
     destination = struct.unpack("<I", socket.inet_aton(INTERNET_HOSTS[-1]))[0]
-    if iphlpapi.GetBestRoute(wintypes.DWORD(destination), wintypes.DWORD(0), row) != 0 or row[5] != 4:
-        return None  # MIB_IPROUTE_TYPE_INDIRECT: through a router; a direct route has none to ping
-    return socket.inet_ntoa(struct.pack("<I", row[3]))
+    if iphlpapi.GetBestRoute(wintypes.DWORD(destination), wintypes.DWORD(0), row) != 0:
+        return None
+    info, kind, name = ctypes.create_string_buffer(860), 0, ""  # MIB_IFROW
+    struct.pack_into("<I", info, 512, row[4])  # dwIndex
+    if iphlpapi.GetIfEntry(info) == 0:
+        kind, length = struct.unpack_from("<I", info, 516)[0], struct.unpack_from("<I", info, 600)[0]  # dwType
+        name = info.raw[604:604 + min(length, 256)].split(b"\0")[0].decode("mbcs", errors="replace")  # bDescr
+    tunnel = kind in TUNNEL_TYPES or bool(TUNNEL_NAMES.search(name))
+    # MIB_IPROUTE_TYPE_INDIRECT: through a router
+    router = socket.inet_ntoa(struct.pack("<I", row[3])) if row[5] == 4 and not tunnel else None
+    return {"router": router, "kind": kind, "tunnel": tunnel, "name": name}
 
 
 def ping_many(targets, rounds=PING_ROUNDS, gap=PING_GAP, budget=PING_BUDGET):
@@ -3192,15 +3320,17 @@ def ping_many(targets, rounds=PING_ROUNDS, gap=PING_GAP, budget=PING_BUDGET):
 
 
 def ping_stats(times):
-    """{"sent", "lost" (%), "avg", "worst", "jitter"} in ms of one target's pings; None entries are lost pings."""
+    """{"sent", "lost" (%), "missing" (how many), "avg", "worst", "second" (the worst but one), "jitter"} in ms of one
+    target's pings; None entries are lost pings. A single late or lost ping happens on any network."""
     if not times:
         return None
     answered = [t for t in times if t is not None]
     jitter = sum(abs(a - b) for a, b in zip(answered, answered[1:])) / (len(answered) - 1) if len(answered) > 1 \
         else 0.0
+    late = sorted(answered, reverse=True)
     return {"sent": len(times), "lost": 100.0 * (len(times) - len(answered)) / len(times),
-            "avg": sum(answered) / len(answered) if answered else 0.0, "worst": max(answered, default=0),
-            "jitter": jitter}
+            "missing": len(times) - len(answered), "avg": sum(answered) / len(answered) if answered else 0.0,
+            "worst": late[0] if late else 0, "second": late[1] if len(late) > 1 else 0, "jitter": jitter}
 
 
 def wifi_signal():
@@ -3225,34 +3355,66 @@ def dns_time():
     return round((time.perf_counter() - start) * 1000)
 
 
+def answers_at_all(hosts=INTERNET_HOSTS, timeout=2.0):
+    """Whether one of the internet addresses takes a connection. Some networks let no pings out."""
+    for host in hosts:
+        try:
+            with socket.create_connection((host, 443), timeout=timeout):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def connection(rounds=PING_ROUNDS):
-    """The router and two internet addresses pinged side by side: {"gateway", "targets": {address: ping_stats},
-    "dns_ms", "wifi"}. Without a router (no network) only "gateway": None."""
-    router = gateway()
-    if not router:
-        return {"gateway": None, "targets": {}, "dns_ms": None, "wifi": None}
-    targets = [router] + list(INTERNET_HOSTS)
+    """The router and two internet addresses pinged side by side: {"gateway": the router, or None without one to
+    ping, "tunnel": a VPN is on, "wireless", "targets": {address: ping_stats}, "dns_ms", "wifi": the signal in %,
+    "reachable": only when no ping got an answer from the internet, whether a connection does}. Without a network
+    "targets" is empty."""
+    route = internet_route()
+    if not route:
+        return {"gateway": None, "tunnel": False, "wireless": False, "targets": {}, "dns_ms": None, "wifi": None}
+    router = route["router"]
+    targets = ([router] if router else []) + list(INTERNET_HOSTS)
     pings = ping_many(targets, rounds)
-    return {"gateway": router, "targets": {target: ping_stats(pings[target]) for target in targets},
-            "dns_ms": dns_time(), "wifi": wifi_signal()}
+    # By cable, a Wi-Fi connection that is on as well says nothing about this one; a virtual switch may be on either
+    cable = route["kind"] == IF_ETHERNET and not route["tunnel"] and "virtual" not in route["name"].lower()
+    signal = None if cable else wifi_signal()
+    # Windows 11 gives the signal only with location turned on; that the connection is wireless is known without it
+    found = {"gateway": router, "tunnel": route["tunnel"], "wireless": route["kind"] == IF_WIFI or signal is not None,
+             "targets": {target: ping_stats(pings[target]) for target in targets}, "dns_ms": dns_time(),
+             "wifi": signal}
+    if not any(t is not None for host in INTERNET_HOSTS for t in pings[host]):
+        found["reachable"] = answers_at_all()
+    return found
 
 
 def mapped_shares(timeout=SHARE_TIMEOUT):
     """[{"drive", "remote", "alive"}] of this account's mapped network drives: alive when the server answers on
-    the file sharing port. File Explorer, Open and Save windows and Office wait on a server that does not."""
+    the file sharing port. File Explorer, Open and Save windows and Office wait on a server that does not. Only
+    drives of Windows file sharing: WebDAV, SSH, Linux (WSL) and virtual machines' folders do not use that port."""
     found = []
     for letter in _subkeys(winreg.HKEY_CURRENT_USER, "Network"):
         remote = str(_read(rf"HKCU\Network\{letter}", "RemotePath") or "")
         match = re.match(r"\\\\([^\\]+)\\", remote)
-        if not match:
+        provider = _read(rf"HKCU\Network\{letter}", "ProviderType")
+        if not match or provider not in (None, LANMAN) or provider is None and re.search(r"[@$]", match.group(1)):
             continue
         try:
             with socket.create_connection((match.group(1), 445), timeout=timeout):
                 alive = True
-        except OSError:
+        except (OSError, UnicodeError):  # UnicodeError: not a name a server can have
             alive = False
         found.append({"drive": letter.upper() + ":", "remote": remote, "alive": alive})
     return found
+
+
+def keep_awake(on):
+    """Two minutes without a touch of the mouse must not send the PC to sleep in the middle of the live tests. Holds
+    for the calling thread until turned off or until the thread ends."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+    kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
 
 
 def gather(report=lambda step: None, api=None, live=True):
@@ -3348,6 +3510,7 @@ def gather(report=lambda step: None, api=None, live=True):
     read("hosts", hosts)
     report("security")
     if live:
+        keep_awake(True)
         # Pings and a knock on the file servers disturb neither the processor nor the drives: alongside the watch
         network = threading.Thread(target=lambda: (read("connection", connection), read("shares", mapped_shares)),
                                    daemon=True)
@@ -3359,6 +3522,7 @@ def gather(report=lambda step: None, api=None, live=True):
         report("speed")
         if not _virtual(facts):  # a virtual machine shares its processor: the test would judge the host
             read("stress", stress)
+        keep_awake(False)
         report("stress")
     return facts
 
@@ -3376,6 +3540,11 @@ def _days_ago(facts, days):
 def _desktop(facts):
     """A PC without a battery: a laptop's choices (power saving, graphics through the processor) are by design."""
     return not (facts.get("power") or {}).get("battery")
+
+
+def _on_battery(facts):
+    power = facts.get("power") or {}
+    return bool(power.get("battery")) and not power.get("plugged")
 
 
 def _virtual(facts):
@@ -3436,7 +3605,8 @@ def check_memory_config(facts):
                "speed": m.get("configured") or 0}) for m in modules]
     findings = []
     # One stick in a desktop: the processor reads memory over one channel instead of two
-    if _desktop(facts) and len(modules) == 1 and modules[0].get("form") in (DIMM, SODIMM):
+    if _desktop(facts) and len(modules) == 1 and modules[0].get("form") in (DIMM, SODIMM) and \
+            not ONE_CHANNEL.search((facts.get("processor") or {}).get("name") or ""):
         findings.append(("warning", "single_module"))
     rated = max((rated_speed(m.get("part")) or 0 for m in modules), default=0)
     if rated and configured and rated - configured >= 200:
@@ -3493,9 +3663,10 @@ def check_pagefile(facts):
     if not files:
         return Finding("pagefile", "warning", "pagefile_off", params, actions=["virtual_memory"])
     entries = [page_file_entry(line) for line in files]
-    fixed = [maximum for _, _, maximum in entries if maximum > 0]
+    # One that Windows sizes itself grows as needed, whatever the others are limited to
+    fixed = [maximum for _, _, maximum in entries] if all(maximum > 0 for _, _, maximum in entries) else []
     drives = {d["drive"]: d for d in facts.get("drives") or []}
-    if fixed and (sum(fixed) * MB < 4 * GB or mem["total"] + sum(fixed) * MB < 16 * GB):
+    if fixed and (sum(fixed) * MB < 4 * GB or mem["total"] + sum(fixed) * MB < 15 * GB):
         return Finding("pagefile", "warning", "pagefile_small", dict(params, size=Size(sum(fixed) * MB)),
                        actions=["virtual_memory"])
     system = next((d["drive"] for d in drives.values() if d["system"]), None)
@@ -3672,8 +3843,9 @@ def check_graphics_driver(facts):
     windows_info = facts.get("windows") or {}
     for card in cards:
         version = nvidia_version(card.get("version")) if pci_vendor(card.get("pnp")) == NVIDIA else None
-        if version and version < NVIDIA_FIXED and windows_info.get("build") in (26100, 26200) and \
-                windows_info.get("update", 0) >= NVIDIA_SLOW_FROM:
+        made = _driver_date(card)
+        slow = version and NVIDIA_LEGACY <= version < NVIDIA_FIXED and not (made and made >= NVIDIA_FIXED_SINCE)
+        if slow and windows_info.get("build") in (26100, 26200) and windows_info.get("update", 0) >= NVIDIA_SLOW_FROM:
             return Finding("graphics_driver", "warning", "nvidia_slow", {"name": card.get("name") or "?",
                                                                          "version": f"{version:.2f}"}, items, ["update"])
     # Only a graphics card's driver is judged by its age: the processor's graphics get theirs from the PC maker
@@ -3801,7 +3973,8 @@ def check_boot_options(facts):
     threads = facts.get("cpu_hardware_threads") or facts.get("cpu_threads")
     active = boot.get("processors")
     if threads and active and active < threads:
-        items.append(("item_numproc", {"n": active, "total": threads}))
+        option = any(o.partition("=")[0] in BOOT_PROCESSORS for o in boot["options"])
+        items.append(("item_numproc" if option else "item_numproc_bios", {"n": active, "total": threads}))
     elif not threads:  # the processor's own count is unknown: the boot option itself is the clue
         items += [("item_numproc_option", {"option": option}) for option in boot["options"]
                   if option.partition("=")[0] in BOOT_PROCESSORS]
@@ -3830,11 +4003,11 @@ def check_throttling(facts):
     events = facts.get("throttle_events")
     if not events or not _desktop(facts):
         return None  # laptops slow down on battery and when warm by design
-    since = _days_ago(facts, THROTTLE_DAYS)
-    seconds = 0
-    for e in events:
+    since, held = _days_ago(facts, THROTTLE_DAYS), {}
+    for e in events:  # one for every logical processor (its group and number), all for the same minutes
         if e["time"] >= since and len(e["args"]) > 2 and e["args"][2].isdigit():
-            seconds += int(e["args"][2])
+            held[tuple(e["args"][:2])] = held.get(tuple(e["args"][:2]), 0) + int(e["args"][2])
+    seconds = max(held.values(), default=0)
     if seconds < THROTTLE_SECONDS:
         return None
     return Finding("throttling", "info", "throttled", {"hours": round(seconds / 3600, 1), "days": THROTTLE_DAYS},
@@ -3901,8 +4074,8 @@ def check_disk_health(facts):
         if report and report["kind"] == "nvme":
             items.append(("item_disk_nvme", dict(params, wear=report["used"], hours=report["hours"],
                                                  written=Size(report["written"]), unsafe=report["unsafe"])))
-        elif report and report["kind"] == "ata":
-            items.append(("item_disk_hdd", dict(params, hours=report["hours"] or 0)))
+        elif report and report["kind"] == "ata" and report["hours"]:
+            items.append(("item_disk_hdd", dict(params, hours=report["hours"])))
         elif isinstance(wear, int):
             items.append(("item_disk_wear", dict(params, wear=wear)))
         else:
@@ -3918,6 +4091,8 @@ def check_disk_health(facts):
     if found:
         severity, line, params = min(found, key=lambda f: SEVERITIES.index(f[0]))
         return Finding("disk_health", severity, line, params, items)
+    if not any((d.get("health") or "").lower() == "healthy" or d.get("id") in own for d in disks):
+        return unknown("disk_health")  # not one of them said anything
     return Finding("disk_health", "ok", "health_ok", {}, items)
 
 
@@ -3981,6 +4156,7 @@ def check_disk_errors(facts):
         return unknown("disk_errors")
     since, kinds = _days_ago(facts, EVENT_DAYS), {}
     buses = {d.get("id"): (d.get("bus") or "").upper() for d in facts.get("disks") or []}
+    letters = {d["drive"] for d in facts.get("drives") or []}
     internal = False
     for e in events:
         provider = e["provider"].lower().replace("microsoft-windows-", "")
@@ -3995,15 +4171,20 @@ def check_disk_errors(facts):
         number = disk.group(1) if disk else None
         gone = bool(buses) and number is not None and number not in buses
         removable = provider == "disk" and number is not None and (gone or buses.get(number) in REMOVABLE_BUSES)
+        # The file system names the drive by its letter ("E:", "E:\$Mft"): one that is not there now was unplugged
+        named = [found.group(1) for found in (re.match(r"([A-Z]:)(\\|$)", a) for a in e["args"][:3]) if found]
+        if provider == "ntfs" and named and letters and named[0] not in letters:
+            removable = True
         internal = internal or not removable
+        known = bool(named) if provider == "ntfs" else number is not None  # which drive it was
         count, last, serious = kinds.get(kind, (0, e["time"], False))
-        kinds[kind] = (count + 1, max(last, e["time"]), serious or not removable)
+        kinds[kind] = (count + 1, max(last, e["time"]), serious or known and not removable)
     if not kinds:
         return Finding("disk_errors", "ok", "disk_errors_ok", {"days": EVENT_DAYS})
     if not internal:
         severity = "info"
     else:
-        severity = "problem" if any(k in DISK_SERIOUS and on_internal for k, (_, _, on_internal) in kinds.items()) \
+        severity = "problem" if any(k in DISK_SERIOUS and on_known for k, (_, _, on_known) in kinds.items()) \
             else "warning"
     items = [("item_event_kind", {"kind": Text("kind_" + kind), "n": count, "date": last.date()})
              for kind, (count, last, _) in sorted(kinds.items(), key=lambda item: -item[1][0])]
@@ -4160,13 +4341,17 @@ def _module_kind(module):
     return None
 
 
+APP_FAILURES = (("application error", 1000), ("application hang", 1002))
+
+
 def check_app_crashes(facts):
     events = facts.get("app_events")
     if events is None:
         return unknown("app_crashes")
     since, apps, modules, codes = _days_ago(facts, APP_EVENT_DAYS), {}, {}, {}
     for e in events:
-        if e["time"] < since or not e["args"] or e["id"] not in (1000, 1002):
+        # Other parts of Windows use the same numbers: Winlogon's 1002 is not a hang
+        if e["time"] < since or not e["args"] or (e["provider"].lower(), e["id"]) not in APP_FAILURES:
             continue
         name = os.path.basename(e["args"][0]) or e["args"][0]
         crashes, hangs = apps.get(name, (0, 0))
@@ -4217,7 +4402,9 @@ def check_app_crashes(facts):
     illegal = any(code == CRASH_ILLEGAL for code, _ in codes)
     widespread = any(len(names) >= UNSTABLE_PROGRAMS for (code, module), names in codes.items()
                      if code == CRASH_ACCESS and module in CRASH_SYSTEM_MODULES)
-    if illegal or widespread:
+    if illegal:
+        items.append(("item_hint_illegal", {}))
+    if widespread:
         items.append(("item_hint_unstable", {}))
     severity = "warning" if sum(ranked[0][1]) >= 3 else "info"
     return Finding("app_crashes", severity, "app_crashes", {"n": sum(sum(v) for v in apps.values()),
@@ -4439,6 +4626,10 @@ def check_antivirus(facts):
         items.append(("item_av", {"name": p.get("name") or "?", "state": Text(key)}))
     active = [p for p in products if antivirus_on(p.get("state") or 0)]
     if not active:
+        defender = facts.get("defender") or {}
+        if (defender.get("mode") or "").lower().startswith("normal") and defender.get("realtime"):
+            # Security Center lags behind or is off; Defender itself says it is at work
+            return Finding("antivirus", "ok", "av_ok", {"name": "Microsoft Defender"}, items, ["security"])
         return Finding("antivirus", "problem", "av_none", {}, items, ["security"])
     names = ", ".join(p.get("name") or "?" for p in active)
     if len(active) > 1:
@@ -4524,6 +4715,8 @@ def check_secure_boot(facts):
     if not items:
         if certificates:
             return Finding("secure_boot", certificates[0], "secure_ca", {}, [certificates[1]], ["update"])
+        if state["secure_boot"] is None:
+            return unknown("secure_boot")
         return Finding("secure_boot", "ok", "secure_ok")
     # Riot Vanguard refuses to start on Windows 11 without them; others such as Battlefield's and Call of Duty's
     # anti-cheats need them too
@@ -4549,7 +4742,7 @@ def check_windows_update(facts):
         if settings.get("blocked"):
             return Finding("windows_update", "warning", "wu_blocked", {"names": ", ".join(settings["blocked"])},
                            actions=["update"])
-    if settings and settings["policy_off"]:
+    if settings and settings["policy_off"] and not _is_managed(facts):
         return Finding("windows_update", "warning", "wu_policy", actions=["update"])
     paused = settings.get("paused_until") if settings else None
     if paused and paused > facts["now"] + datetime.timedelta(days=PAUSE_LIMIT_DAYS):
@@ -4563,10 +4756,13 @@ def check_windows_update(facts):
         if not title or STORE_APP.match(title):
             continue
         family = update_family(title)
-        if family.startswith(UPDATE_FAMILIES_IGNORED):
+        if family.startswith(UPDATE_FAMILIES_IGNORED) or DEFENDER_UPDATE in title:
             continue
         if e["id"] == 19:
             failed.pop(family, None)
+            if family == "security update" or family.startswith("cumulative update for windows"):
+                # The monthly update brings what a preview before it would have
+                failed = {name: entry for name, entry in failed.items() if "preview" not in name or ".net" in name}
         elif e["id"] == 20 and _error_code(e["args"][0]) not in UPDATE_ERRORS_IGNORED:
             count = failed.get(family, (None, None, 0))[2]
             failed[family] = (title, _error_code(e["args"][0]), count + 1)
@@ -4660,8 +4856,10 @@ def check_proxy(facts):
     if state is None:
         return unknown("proxy")
     if (state["enabled"] and state["server"]) or state["pac"]:
-        return Finding("proxy", "warning", "proxy_on", {"server": state["server"] or state["pac"]},
-                       actions=["proxy"])
+        managed_pc = _is_managed(facts)  # a company's proxy is there on purpose
+        return Finding("proxy", "info" if managed_pc else "warning", "proxy_on",
+                       {"server": state["server"] or state["pac"]}, [("item_managed", {})] if managed_pc else [],
+                       ["proxy"])
     return Finding("proxy", "ok", "proxy_ok", actions=[])
 
 
@@ -4689,11 +4887,15 @@ def check_crash_files(facts):
         return Finding("crash_files", "ok", "crash_files_ok", {"days": CRASH_FILE_DAYS})
     items = [("item_crash_files", {"name": f["name"], "n": f["recent"], "date": f["newest"].date(), "folder": f["folder"]})
              for f in recent[:8]]
-    items.append(("item_crash_files_hidden", {}))
+    # The reports of Windows Error Reporting are in its log too, where the check of program crashes finds them
+    recorded, recent = [f for f in recent if f["kind"] == "wer"], [f for f in recent if f["kind"] != "wer"]
+    if not recent:
+        return Finding("crash_files", "ok", "crash_files_ok", {"days": CRASH_FILE_DAYS}, items, ["reliability"])
+    items.append(("item_crash_files_hidden" if not recorded else "item_crash_files_some_hidden", {}))
     if any(f["kind"] == "crashpad" for f in recent):
         items.append(("item_crash_files_tabs", {}))
     severity = "warning" if recent[0]["recent"] >= 3 else "info"
-    actions = ["reliability"] if any(f["kind"] == "wer" for f in recent) else []
+    actions = ["reliability"] if recorded else []
     return Finding("crash_files", severity, "crash_files", {"n": sum(f["recent"] for f in recent),
                                                             "days": CRASH_FILE_DAYS, "name": recent[0]["name"]},
                    items, actions)
@@ -4806,7 +5008,7 @@ def check_conflicting_software(facts):
             add("item_sw_optimizer", "info", {"name": optimizer[0]}, "apps")
     if any(key.startswith("ccleaner") and "browser" not in key for key in installed):
         add("item_sw_ccleaner", "info", action="apps")
-    arc = any(pci_vendor(c.get("pnp")) == INTEL and re.search(r"\bArc\b", c.get("name") or "")
+    arc = any(pci_vendor(c.get("pnp")) == INTEL and is_discrete(INTEL, c.get("name"))
               for c in facts.get("video") or [])
     if arc and (program("armoury crate") or service("armourycrate")):
         add("item_sw_armoury_arc", "warning", action="apps")
@@ -4886,11 +5088,13 @@ def check_boot_time(facts):
     slow.sort(key=lambda s: -s[2])
     items = [("item_slow_" + kind, {"name": name, "seconds": round(delay / 1000, 1), "n": n})
              for kind, name, delay, n in slow[:6]]
-    total = sum(delay for kind, _, delay, _ in slow)
+    starting = [s for s in slow if not s[0].startswith("shutdown")]
+    total = sum(delay for _, _, delay, _ in starting)
     actions = (["devices"] if any(s[0] in ("driver", "device", "shutdown_device") for s in slow) else []) + \
               (["services"] if any(s[0] in ("service", "shutdown_service") for s in slow) else [])
-    return Finding("boot_time", "warning" if total >= SLOW_START_TOTAL_MS else "info", "boot_slowed",
-                   dict(params, names=", ".join(dict.fromkeys(name for _, name, _, _ in slow[:3]))), items, actions)
+    names = ", ".join(dict.fromkeys(name for _, name, _, _ in (starting or slow)[:3]))
+    return Finding("boot_time", "warning" if total >= SLOW_START_TOTAL_MS else "info",
+                   "boot_slowed" if starting else "shutdown_slowed", dict(params, names=names), items, actions)
 
 
 def check_xbox_network(facts):
@@ -4953,8 +5157,11 @@ def check_drive_link(facts):
     return Finding("drive_link", "ok", "drive_link_lanes_ok" if unjudged else "drive_link_ok", {}, items)
 
 
-VOLUME_HEALTH = {1: ("item_volume_scan", "info"), 2: ("item_volume_fix", "warning"),
-                 3: ("item_volume_repair", "problem")}  # MSFT_Volume.HealthStatus
+# MSFT_Volume.OperationalStatus says what the drive needs; HealthStatus only how bad it is: a warning, unhealthy
+VOLUME_STATUS = {53261: ("item_volume_scan", "info"), 53262: ("item_volume_fix", "warning"),
+                 53263: ("item_volume_repair", "problem")}
+VOLUME_HEALTH = {1: ("item_volume_scan", "warning"), 2: ("item_volume_repair", "problem"),
+                 3: ("item_volume_repair", "problem")}
 
 
 def check_volume_health(facts):
@@ -4962,20 +5169,24 @@ def check_volume_health(facts):
     if volumes is None:
         return unknown("volume_health", "unknown_admin" if facts.get("admin") is False else "unknown_read")
     dirty = {d.rstrip(":").upper() for d in facts.get("dirty") or []}
-    items, severity = [], "ok"
+    items, severity, known = [], "ok", 0
     for volume in sorted(volumes, key=lambda v: v.get("drive") or ""):
         drive = (volume.get("drive") or "").rstrip(":").upper()
         if not drive:
             continue
-        if volume.get("health") in VOLUME_HEALTH:
-            key, level = VOLUME_HEALTH[volume["health"]]
+        known += volume.get("health") is not None
+        needs = [VOLUME_STATUS[s] for s in _list(volume.get("status")) if s in VOLUME_STATUS]
+        if needs or volume.get("health") in VOLUME_HEALTH:
+            key, level = min(needs, key=lambda n: SEVERITIES.index(n[1])) if needs else VOLUME_HEALTH[volume["health"]]
             items.append((key, {"drive": drive + ":"}))
             severity = _worse(severity, level)
         elif drive in dirty:  # Windows checks the drive at the next start
             items.append(("item_volume_dirty", {"drive": drive + ":"}))
             severity = _worse(severity, "warning")
+    if not items and not known:
+        return unknown("volume_health")
     if not items:
-        return Finding("volume_health", "ok", "volumes_ok", {"n": len(volumes)})
+        return Finding("volume_health", "ok", "volumes_ok", {"n": known})
     return Finding("volume_health", severity, "volumes_damaged", {"n": len(items)}, items)
 
 
@@ -5007,7 +5218,7 @@ def check_app_platform(facts):
         # Windows 11 comes with it; on Windows 10 it arrives with Edge and Microsoft 365
         found.append(("item_no_webview2", None, "warning" if build >= 22000 else "info"))
     if not found:
-        return Finding("app_platform", "ok", "platform_ok")
+        return Finding("app_platform", "ok", "platform_ok" if store else "platform_ok_no_store")
     items = []
     for key, prefix, _ in found:
         items.append((key, {}))
@@ -5023,7 +5234,7 @@ def check_wmi_health(facts):
         return Finding("wmi_health", "problem", "wmi_damaged", {"code": f"0x{repository:08X}"})
     if code:
         return Finding("wmi_health", "warning", "wmi_error", {"code": f"0x{code & 0xFFFFFFFF:08X}"})
-    if code is None and repository is None:
+    if code is None:  # it was not asked, or did not answer in time: a sound repository alone proves nothing
         return unknown("wmi_health")
     return Finding("wmi_health", "ok", "wmi_ok")
 
@@ -5052,7 +5263,7 @@ def check_blocked_tools(facts):
     for tool in state["locks"]:
         items.append(("item_lock_" + tool, {}))
         severity, count = _worse(severity, lock_level), count + 1
-    if state["disallowed"]:
+    if state["disallowed"] and "disallow_run" in state["locks"]:  # without the policy the names do nothing
         items.append(("item_lock_names", {"names": ", ".join(state["disallowed"][:6])}))
     for name in state["firewall"]:
         items.append(("item_firewall_block", {"name": name}))
@@ -5065,8 +5276,9 @@ def check_blocked_tools(facts):
         return Finding("blocked_tools", "ok", "blocked_ok")
     if state["locks"] and lock_level == "info":
         items.append(("item_managed", {}))
-    return Finding("blocked_tools", severity, "blocked_protection" if severity == "warning" else "blocked_windows",
-                   {"n": count}, items)
+    protection = state["firewall"] or vendors or any(p["kind"] != "windows" for p in state["programs"])
+    return Finding("blocked_tools", severity, "blocked_protection" if protection else
+                   "blocked_locked" if state["locks"] else "blocked_windows", {"n": count}, items)
 
 
 def check_recovery_env(facts):
@@ -5121,7 +5333,7 @@ def check_defender(facts):
     items += [("item_exclusion_broad", {"name": value}) for value in broad[:8]]
     if broad:
         severity = _worse(severity, "info" if _is_managed(facts) else "warning")
-    if not defender["tamper"] and not _is_managed(facts):
+    if defender["tamper"] is False and not _is_managed(facts) and not (facts.get("windows") or {}).get("server"):
         items.append(("item_tamper_off", {}))
         severity = _worse(severity, "warning")
     total = sum(len((exclusions or {}).get(kind) or []) for kind in ("paths", "extensions", "processes"))
@@ -5131,7 +5343,7 @@ def check_defender(facts):
     # Without administrator rights the threats can be read but not the exclusions: "no risky exclusions" would be a
     # guess, so the check says it could not look instead, or says so next to what it found
     if severity == "ok":
-        if exclusions is None:
+        if exclusions is None or threats is None:
             return unknown("defender", unreadable)
         return Finding("defender", "ok", "defender_ok", actions=["security"])
     if exclusions is None:
@@ -5186,9 +5398,14 @@ def check_accounts(facts):
     if (settings or {}).get("autologon_password"):
         items.append(("item_autologon_password", {}))
         severity = _worse(severity, "warning")
+    if not items and (users is None or settings is None):
+        return unknown("accounts")
     if not items:
         return Finding("accounts", "ok", "accounts_ok")
     return Finding("accounts", severity, "accounts_risky", {"n": len(items)}, items, ["accounts"])
+
+
+FIREWALL_SERVICES = ("mpssvc", "bfe")
 
 
 def check_network_exposure(facts):
@@ -5200,7 +5417,9 @@ def check_network_exposure(facts):
     # applies only to PCs in a domain
     others = [name for name in facts.get("firewall_products") or [] if "windows" not in name.lower()]
     profiles = ["private", "public"] + (["domain"] if (facts.get("managed") or {}).get("domain") else [])
-    off = [p for p in profiles if firewall and firewall.get(p) is False]
+    # Without its service, or the one below it, the firewall filters nothing, whatever its settings say
+    stopped = any(service[0].lower() in FIREWALL_SERVICES for service in facts.get("disabled_services") or [])
+    off = [p for p in profiles if stopped or firewall and firewall.get(p) is False]
     if off and not others:
         items += [("item_firewall_off_" + p, {}) for p in off]
         severity = _worse(severity, "problem" if "public" in off else "warning")
@@ -5213,8 +5432,11 @@ def check_network_exposure(facts):
     if desktop and desktop["wrapper"]:
         items.append(("item_rdp_wrapper", {}))
         severity = _worse(severity, "info")
+    if not items and firewall is None:
+        return unknown("network_exposure")
     if not items:
-        return Finding("network_exposure", "ok", "exposure_ok", actions=["firewall"])
+        return Finding("network_exposure", "ok", "exposure_ok" if facts.get("smb1") is not None else "firewall_ok",
+                       actions=["firewall"])
     return Finding("network_exposure", severity, "exposure_open", {"n": len(items)}, items, ["firewall"])
 
 
@@ -5312,7 +5534,8 @@ def check_cpu_live(facts):
     loads = [t["cpu"] for t in ticks if t.get("cpu") is not None]
     if not loads:
         return unknown("cpu_live")
-    full = [t for t in ticks if (t.get("cpu") or 0) >= CPU_FULL or (t.get("cpu_time") or 0) >= CPU_FULL]
+    # By the time it is busy: the utility Task Manager shows counts turbo in, so half a load can read as 100%
+    full = [t for t in ticks if (t["cpu_time"] if t.get("cpu_time") is not None else t.get("cpu") or 0) >= CPU_FULL]
     one_core = [t for t in ticks if (t.get("core_max") or 0) >= CORE_FULL and (t.get("cpu") or 0) < CPU_ONE_CORE]
     cooled = [t for t in ticks if t.get("passive") is not None and t["passive"] < 100]
     speeds = [t["speed"] for t in ticks if t.get("speed") is not None]
@@ -5327,7 +5550,11 @@ def check_cpu_live(facts):
     if len(loaded) >= 5:
         under = _average(loaded)
         if under < CPU_HELD_BACK:
-            return Finding("cpu_live", "warning", "cpu_watch_slow", {"percent": round(under), "low": round(min(loaded))},
+            battery = _on_battery(facts)  # held back by design
+            if battery:
+                items.append(("item_on_battery", {}))
+            return Finding("cpu_live", "info" if battery else "warning", "cpu_watch_slow",
+                           {"percent": round(under), "low": round(min(loaded))},
                            items, ["power"])
         if max(speeds) >= 100 and min(loaded) < CPU_TURBO_DROP * max(speeds):
             items.append(("item_turbo_drop", {"high": round(max(speeds)), "low": round(min(loaded))}))
@@ -5380,16 +5607,24 @@ def check_disk_latency(facts):
         who = _most_common(t["top_io"][0] for t, _ in late + full if t.get("top_io") and t["top_io"][1] > 0.5)
         items = [("item_disk_who", {"name": who})] if who != "?" else []
         label = _disk_label(name)
-        if peak_ms >= DISK_VERY_LATE_MS or len(late) >= DISK_LATE_SECONDS:
+        severity = "problem"
+        if len(late) < DISK_LATE_SECONDS:  # one late answer: a hard disk or a USB drive that had to wake up
+            disk = next((d for d in facts.get("disks") or [] if d.get("id") == name.split(" ")[0]), {})
+            solid = (disk.get("media") or "").upper() == "SSD" and (disk.get("bus") or "").upper() != "USB"
+            system = name.split(" ")[0] == str(facts.get("system_disk"))
+            severity = "problem" if system and solid else "warning" if system else "info"
+        busy = len(full) >= max(DISK_FULL_SECONDS, DISK_FULL_SHARE * n)
+        # A drive at its limit answers late now and then: the load is what matters there
+        if (peak_ms >= DISK_VERY_LATE_MS or len(late) >= DISK_LATE_SECONDS) and not (busy and severity == "info"):
             idle = sum(1 for _, d in late if d["mbs"] < DISK_IDLE_MBS)
             if idle:
                 items.append(("item_disk_idle_slow", {"seconds": idle, "mbs": DISK_IDLE_MBS}))
             first = late[0][0] if late else max(mine, key=lambda pair: pair[1]["ms"])[0]
             items.append(("item_first_at", {"time": _clock(first["time"])}))
-            candidate = Finding("disk_latency", "problem", "disk_watch_late",
+            candidate = Finding("disk_latency", severity, "disk_watch_late",
                                 {"name": label, "ms": round(peak_ms), "seconds": len(late), "limit": DISK_LATE_MS}, items,
                                 ["resmon"])
-        elif len(full) >= max(DISK_FULL_SECONDS, DISK_FULL_SHARE * n):
+        elif busy:
             candidate = Finding("disk_latency", "warning", "disk_watch_full", {"name": label, "seconds": len(full),
                                                                                "total": n}, items, ["resmon"])
         else:
@@ -5420,7 +5655,8 @@ def check_gpu_live(facts):
         items.append(("item_gpu", params))
         if shown is None or adapter.get("discrete"):
             shown = params
-        if adapter["vram"] >= VRAM_MIN and used >= VRAM_FULL * adapter["vram"]:
+        # Processor graphics have a small part of the memory set aside and go on in the rest of it
+        if adapter.get("discrete") and adapter["vram"] >= VRAM_MIN and used >= VRAM_FULL * adapter["vram"]:
             candidate = Finding("gpu_live", "warning", "vram_full", params)
         elif maxed >= GPU_FULL_SHARE * n:
             candidate = Finding("gpu_live", "info", "gpu_watch_limit", dict(params, seconds=maxed, total=n))
@@ -5482,8 +5718,7 @@ def check_cpu_throttle(facts):
         items.append(("item_stress_temperature", {"start": temperatures[0], "end": temperatures[-1]}))
     else:
         items.append(("item_stress_no_temperature", {}))
-    power = facts.get("power") or {}
-    battery = bool(power.get("battery")) and not power.get("plugged")
+    battery = _on_battery(facts)
     if battery:
         items.append(("item_on_battery", {}))
     params = {"start": round(first), "end": round(last), "low": round(low), "drop": round(drop)}
@@ -5497,7 +5732,7 @@ def check_cpu_throttle(facts):
         return Finding("cpu_throttle", "info", "throttle_light", {"percent": round(load)}, items, ["taskmgr"])
     if last < THROTTLE_HELD_BACK:
         return Finding("cpu_throttle", level("warning"), "throttle_held_back", params, items, ["power"])
-    if drop >= THROTTLE_DROP:
+    if drop >= THROTTLE_DROP and last < 100:  # above its rated speed it only came down from a short turbo
         return Finding("cpu_throttle", level("warning"), "throttle_fades", params, items)
     if drop >= THROTTLE_SETTLE:
         return Finding("cpu_throttle", "info", "throttle_settles", params, items)
@@ -5525,7 +5760,7 @@ def check_disk_speed(facts):
         return Finding("disk_speed", "warning", "ssd_slow", params, items)
     if bus == "NVME" and sequential < NVME_CLASS:
         return Finding("disk_speed", "info", "nvme_below_class", params, items)
-    return Finding("disk_speed", "ok", "speed_ok", params, items)
+    return Finding("disk_speed", "ok", "speed_ok" if ms is not None else "speed_ok_large", params, items)
 
 
 def check_connection(facts):
@@ -5533,11 +5768,13 @@ def check_connection(facts):
     if data is None:
         return unknown("connection")
     router = data.get("gateway")
-    if not router:
-        return Finding("connection", "info", "connection_offline", actions=["network_status"])
     targets = data.get("targets") or {}
+    if not targets:
+        return Finding("connection", "info", "connection_offline", actions=["network_status"])
     home = targets.get(router)
     internet = [stats for host, stats in targets.items() if host != router and stats]
+    if not internet:
+        return unknown("connection")  # Windows did not let it ping
     items = []
     for host, stats in targets.items():
         if stats:
@@ -5546,30 +5783,39 @@ def check_connection(facts):
             items.append(("item_ping", dict(params, name=Text("ping_router") if host == router else host,
                                             address=host)))
     wifi, dns = data.get("wifi"), data.get("dns_ms")
+    if data.get("tunnel"):
+        items.append(("item_tunnel", {}))
     if wifi is not None:
         items.append(("item_wifi_signal", {"percent": wifi}))
     if dns is not None:
         items.append(("item_dns_slow" if dns >= DNS_SLOW_MS else "item_dns_ok", {"ms": dns}))
-    best = None
-    if internet:
-        best = {key: min(stats[key] for stats in internet) for key in ("lost", "jitter", "worst", "avg")}
-    if home and home["lost"] < 100 and (home["lost"] >= ROUTER_LOSS or home["worst"] >= ROUTER_WORST_MS
+
+    def shaky(stats):
+        return stats["lost"] >= LINE_LOSS or stats["jitter"] >= LINE_JITTER_MS or stats["second"] >= LINE_WORST_MS
+
+    # The address that answered best stands for the line: the other may just be far away or silent
+    best = min(internet, key=lambda stats: (shaky(stats), stats["lost"], stats["jitter"], stats["second"]))
+    if home and home["lost"] < 100 and (home["missing"] >= ROUTER_LOST or home["second"] >= ROUTER_WORST_MS
                                         or home["jitter"] >= ROUTER_JITTER_MS):
-        items.append(("item_home_wifi" if wifi is not None else "item_home_cable", {}))
+        items.append(("item_home_wifi" if wifi is not None or data.get("wireless") else "item_home_cable", {}))
         return Finding("connection", "warning", "router_unstable",
                        {"loss": round(home["lost"]), "worst": round(home["worst"]), "jitter": round(home["jitter"], 1)},
                        items, ["network_status"])
-    if best and (best["lost"] >= LINE_LOSS or best["jitter"] >= LINE_JITTER_MS or best["worst"] >= LINE_WORST_MS):
+    silent = best["lost"] >= 100
+    if silent and not data.get("reachable"):
+        return Finding("connection", "warning", "internet_down", {}, items, ["network_status"])
+    if not silent and shaky(best):
         items.append(("item_line", {}))
-        return Finding("connection", "warning", "line_unstable",
+        return Finding("connection", "warning", "line_unstable" if home and home["lost"] < 100 else "internet_unstable",
                        {"loss": round(best["lost"]), "jitter": round(best["jitter"], 1), "worst": round(best["worst"])},
                        items, ["network_status"])
     if dns is None:
         return Finding("connection", "warning", "dns_failed", {}, items, ["network_status"])
     if wifi is not None and wifi < WIFI_WEAK:
         return Finding("connection", "warning", "wifi_weak", {"percent": wifi}, items, ["network_status"])
-    summary = {"avg": round(best["avg"]) if best else 0, "worst": round(best["worst"]) if best else 0,
-               "loss": round(best["lost"]) if best else 0}
+    if silent:
+        return Finding("connection", "info", "internet_silent", {}, items, ["network_status"])
+    summary = {"avg": round(best["avg"]), "worst": round(best["worst"]), "loss": round(best["lost"])}
     if home and home["lost"] >= 100:
         return Finding("connection", "info", "router_silent", summary, items, ["network_status"])
     return Finding("connection", "ok", "connection_ok", summary, items, ["network_status"])

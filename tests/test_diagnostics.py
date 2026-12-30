@@ -18,6 +18,7 @@ from unittest import mock
 import diagnostics
 import engine
 import i18n
+import limiter
 import sysinfo
 from diagnostics import GB, Size, Text
 
@@ -253,6 +254,10 @@ class Verdicts(unittest.TestCase):
         laptop = dict(healthy()["power"], battery=True)
         self.assertEqual(self.severity("memory_config", modules=[dict(module, form=12)], power=laptop), "ok",
                          "laptops often have one module or soldered memory")
+        for name, alone in (("Intel(R) N100", True), ("Intel(R) Core(TM) i3-N305", True), ("Intel(R) N150", True),
+                            ("Intel(R) Core(TM) i5-12400", False)):
+            self.assertEqual(self.severity("memory_config", modules=[dict(module, size=16 * GB)],
+                                           processor={"name": name}), "ok" if alone else "warning", name)
         slow = [dict(module, part="F4-3600C16D-16GTZNC", configured=2133, slot=slot) for slot in ("A2", "B2")]
         finding = verdict("memory_config", modules=slow)
         self.assertEqual((finding.severity, finding.line, finding.params["rated"]), ("info", "xmp_off", 3600))
@@ -297,6 +302,10 @@ class Verdicts(unittest.TestCase):
         full = [{"drive": "C:", "total": 500 * GB, "free": 3 * GB, "system": True}]
         self.assertEqual(verdict("pagefile", drives=full).line, "pagefile_no_room", "system managed, no room")
         self.assertEqual(verdict("pagefile", pagefile=dict(page, existing=[])).line, "pagefile_missing")
+        grows = dict(page, files=["C:\\pagefile.sys 0 0", "D:\\pagefile.sys 1024 1024"])
+        self.assertEqual(verdict("pagefile", pagefile=grows, drives=healthy()["drives"] + [
+            {"drive": "D:", "total": 500 * GB, "free": 200 * GB, "system": False}]).line, "pagefile_ok",
+            "one of them grows as needed")
 
     def test_processor_and_power(self):
         self.assertEqual(self.severity("cpu_load", cpu={"load": 85.0, "top": [("miner.exe", 70.0)]}), "warning")
@@ -326,6 +335,8 @@ class Verdicts(unittest.TestCase):
         self.assertRenders(old)
         crashing = verdict("cpu_microcode", processor=raptor, whea=[event("Microsoft-Windows-WHEA-Logger", 19, level=3)])
         self.assertEqual(crashing.severity, "problem", "it already crashes: the processor may have degraded")
+        fourteenth = verdict("cpu_microcode", processor=dict(raptor, name="Intel(R) Core(TM) i9-14900K"))
+        self.assertEqual(fourteenth.line, "microcode_old", "the 14th Gen does not say its generation")
         self.assertEqual(self.severity("cpu_microcode", processor=dict(raptor, microcode=0x12B)), "info")
         self.assertEqual(self.severity("cpu_microcode", processor=dict(raptor, microcode=0x12F)), "ok")
         self.assertIsNone(verdict("cpu_microcode", processor=dict(raptor, model=191)),
@@ -339,6 +350,8 @@ class Verdicts(unittest.TestCase):
     def test_ryzen_x3d(self):
         x3d = {"name": "AMD Ryzen 9 7950X3D 16-Core Processor", "model": 97, "microcode": 1}
         self.assertIsNone(verdict("x3d_cores"), "one core die: nothing to steer")
+        self.assertIsNone(verdict("x3d_cores", processor=dict(x3d, name="AMD Ryzen 9 9950X3D2 16-Core Processor")),
+                          "the extra cache on both")
         finding = verdict("x3d_cores", processor=x3d, x3d={"driver": False},
                           game_bar={"installed": False, "game_mode": True})
         self.assertEqual((finding.severity, [k for k, _ in finding.items]),
@@ -366,7 +379,7 @@ class Verdicts(unittest.TestCase):
         disabled = {"name": CARD, "code": 22, "cls": "Display", "pnp": card["pnp"]}
         finding = verdict("graphics_driver", video=[chip], devices=[disabled])
         self.assertEqual((finding.severity, finding.line), ("warning", "card_disabled"))
-        old_nvidia = dict(card, version="32.0.15.7680")  # 576.80
+        old_nvidia = dict(card, version="32.0.15.7680", date="2025-06-15T00:00:00")  # 576.80
         self.assertEqual(diagnostics.nvidia_version(old_nvidia["version"]), 576.80)
         self.assertEqual(diagnostics.nvidia_version("32.0.15.8194"), 581.94)
         slow = verdict("graphics_driver", video=[old_nvidia, chip], windows=dict(healthy()["windows"], update=7019))
@@ -374,6 +387,12 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(verdict("graphics_driver", video=[old_nvidia, chip],
                                  windows=dict(healthy()["windows"], update=6000)).line, "driver_ok",
                          "before the update that slowed it down")
+        updated = dict(healthy()["windows"], update=7019)
+        self.assertNotEqual(verdict("graphics_driver", video=[dict(old_nvidia, date="2026-04-01T00:00:00"), chip],
+                                    windows=updated).line, "nvidia_slow", "an older branch, built after the fix")
+        self.assertNotEqual(verdict("graphics_driver", video=[dict(old_nvidia, version="32.0.15.7484"), chip],
+                                    windows=updated).line == "nvidia_slow" and
+                            diagnostics.nvidia_version("32.0.15.7484") < 476, True, "a card without newer drivers")
 
         screen = healthy()["displays"][0]
         on_chip = dict(screen, adapter=chip["name"], vendor="8086")
@@ -433,6 +452,9 @@ class Verdicts(unittest.TestCase):
         self.assertEqual((finding.severity, finding.params["n"]), ("warning", 3))
         self.assertEqual([key for key, _ in finding.items], ["item_numproc", "item_maxmem", "item_testsigning"])
         self.assertEqual(finding.items[0][1], {"n": 2, "total": 16})
+        bios = verdict("boot_options", boot=dict(boot, processors=8))
+        self.assertEqual(bios.items, [("item_numproc_bios", {"n": 8, "total": 16})], "no boot option is set")
+        self.assertRenders(bios)
         self.assertEqual(self.severity("boot_options", boot=dict(boot, options=["NUMPROC=16"])), "ok",
                          "all processors")
         unknown_count = verdict("boot_options", boot=dict(boot, options=["NUMPROC=4"]), cpu_threads=None,
@@ -482,6 +504,8 @@ class Verdicts(unittest.TestCase):
         finding = verdict("disk_health", disks=[dict(disk, health="Unhealthy")])
         self.assertEqual(finding.severity, "problem")
         self.assertEqual(finding.params["health"], "health_unhealthy")
+        self.assertEqual(self.severity("disk_health", disks=[dict(disk, health="Unknown")], drive_health={}), "unknown",
+                         "the only drive said nothing")
         self.assertEqual(self.severity("disk_health", disks=[dict(disk, health="Unknown")]), "ok",
                          "a USB bridge or RAID that says nothing")
         # Windows' counters, where the drive's own report could not be read
@@ -507,7 +531,13 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(self.severity("disk_errors", disk_events=[event("disk", 7, args=["\\Device\\Harddisk0\\DR0"])]),
                          "problem")
         self.assertEqual(self.severity("disk_errors", disk_events=[event("stornvme", 129, level=3)]), "warning")
-        self.assertEqual(self.severity("disk_errors", disk_events=[event("Microsoft-Windows-Ntfs", 55)]), "problem")
+        self.assertEqual(self.severity("disk_errors", disk_events=[
+            event("Microsoft-Windows-Ntfs", 55, args=["", "C:", "\\Device\\HarddiskVolume3"])]), "problem")
+        self.assertEqual(self.severity("disk_errors", disk_events=[event("Microsoft-Windows-Ntfs", 55)]), "warning",
+                         "nothing says which drive it was")
+        unplugged = verdict("disk_errors", disk_events=[event("Ntfs", 50, level=3, args=["", "F:\\$Mft"])])
+        self.assertEqual((unplugged.severity, unplugged.items[-1]), ("info", ("item_removable", {})),
+                         "a drive letter that is not there now")
         self.assertEqual(self.severity("disk_errors", disk_events=[event("disk", 7, days_ago=40)]), "ok", "too old")
         self.assertEqual(self.severity("disk_errors", disk_events=[event("disk", 7, level=4)]), "ok", "information")
         finding = verdict("disk_errors", disk_events=[event("disk", 153, level=3), event("disk", 153, 2, level=3)])
@@ -566,6 +596,13 @@ class Verdicts(unittest.TestCase):
                                                                       "module": "game.dll"}))
         self.assertEqual(self.severity("app_crashes", app_events=crashes[:1]), "info")
         self.assertEqual(self.severity("app_crashes", app_events=[crash("game.exe", days_ago=20)]), "ok")
+        others = [event("Microsoft-Windows-Winlogon", 1002, args=["explorer.exe"]),
+                  event("Microsoft-Windows-Perflib", 1000, args=["LSM", "C:\\Windows\\System32\\perfts.dll"])]
+        self.assertEqual(self.severity("app_crashes", app_events=others), "ok", "the same numbers of other sources")
+        illegal = verdict("app_crashes", app_events=[crash("game.exe", code="c000001d")])
+        self.assertIn(("item_hint_illegal", {}), illegal.items)
+        self.assertNotIn(("item_hint_unstable", {}), illegal.items)
+        self.assertRenders(illegal)
         overlay = verdict("app_crashes", app_events=[crash("game.exe", "RTSSHooks64.dll")])
         self.assertIn(("item_hint_overlay", {"module": "RTSSHooks64.dll", "product": "RivaTuner Statistics Server"}),
                       overlay.items)
@@ -657,10 +694,12 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(self.severity("crash_files", crash_files=[dict(report, recent=0)]), "ok")
         wer = dict(report, name="game.exe", kind="wer", recent=1)
         queued = verdict("crash_files", crash_files=[wer])
-        self.assertEqual(queued.actions, ["reliability"])
+        self.assertEqual((queued.severity, queued.actions), ("ok", ["reliability"]), "the check of crashes has them")
+        self.assertNotIn(("item_crash_files_hidden", {}), queued.items)
         self.assertNotIn(("item_crash_files_tabs", {}), queued.items)
         both = verdict("crash_files", crash_files=[wer, report])
-        self.assertEqual((both.params["name"], both.params["n"]), ("Brave", 4))
+        self.assertEqual((both.params["name"], both.params["n"]), ("Brave", 3))
+        self.assertIn(("item_crash_files_some_hidden", {}), both.items)
         self.assertRenders(both)
 
     def test_live_kernel_dumps(self):
@@ -843,8 +882,10 @@ class Verdicts(unittest.TestCase):
         off = {"name": "Windows Defender", "state": 0x60100}
         other = {"name": "Kaspersky", "state": 0x41000}
         self.assertTrue(diagnostics.antivirus_on(other["state"]))
-        self.assertEqual(self.severity("antivirus", antivirus=[off]), "problem")
-        self.assertEqual(self.severity("antivirus", antivirus=[]), "problem")
+        idle = {"mode": "Normal", "realtime": False, "tamper": True}
+        self.assertEqual(self.severity("antivirus", antivirus=[off], defender=idle), "problem")
+        self.assertEqual(self.severity("antivirus", antivirus=[], defender=None), "problem")
+        self.assertEqual(self.severity("antivirus", antivirus=[off]), "ok", "Defender itself says it is at work")
         self.assertEqual(self.severity("antivirus", antivirus=[off, other]), "ok", "Defender steps aside")
         many = verdict("antivirus", antivirus=[{"name": "Windows Defender", "state": 0x61100}, other])
         self.assertEqual((many.severity, many.params["names"]), ("warning", "Windows Defender, Kaspersky"))
@@ -874,12 +915,16 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(self.severity("secure_boot", firmware=dict(firmware, secure_boot=False, anti_cheat=True)),
                          "warning", "Riot Vanguard will not start")
         self.assertEqual(self.severity("secure_boot", firmware=dict(firmware, tpm=None)), "unknown")
+        self.assertEqual(self.severity("secure_boot", firmware=dict(firmware, secure_boot=None)), "unknown")
 
     def test_updates(self):
         self.assertEqual(self.severity("windows_update", update_settings={"disabled": True, "policy_off": False}),
                          "problem")
-        self.assertEqual(self.severity("windows_update", update_settings={"disabled": False, "policy_off": True}),
-                         "warning")
+        by_policy = {"disabled": False, "policy_off": True}
+        company = {"domain": True, "entra": False, "mdm": False}
+        self.assertEqual(self.severity("windows_update", update_settings=by_policy), "warning")
+        self.assertEqual(self.severity("windows_update", update_settings=by_policy, managed=company), "ok",
+                         "an organization installs them its own way; their age tells")
         self.assertEqual(self.severity("windows_update", windows_updated=NOW - datetime.timedelta(days=50)), "warning",
                          "the Store's installs moved the service's own date, the monthly update is what counts")
         self.assertEqual(self.severity("windows_update", windows_updated=NOW - datetime.timedelta(days=100)), "problem")
@@ -899,6 +944,15 @@ class Verdicts(unittest.TestCase):
         later = event(client, 19, 1, level=4, args=[cumulative.replace("2026-10", "2026-11").replace("27648", "31000")])
         self.assertEqual(self.severity("windows_update", update_events=failed + [later]), "ok",
                          "a newer update of the same kind went in")
+        preview = "2026-10 Preview Update (KB5120001) (26200.7100)"
+        tried = [event(client, 20, day, args=["-2145124329", preview]) for day in (5, 4)]
+        self.assertEqual(verdict("windows_update", update_events=tried).line, "wu_failed")
+        monthly = event(client, 19, 1, level=4, args=["2026-11 Security Update (KB5120002) (26200.7200)"])
+        self.assertEqual(self.severity("windows_update", update_events=tried + [monthly]), "ok",
+                         "the monthly update brought what the preview would have")
+        russian = "Обновление механизма обнаружения угроз для Microsoft Defender Antivirus — KB2267602"
+        self.assertEqual(self.severity("windows_update", update_events=[event(client, 20, d, args=["-1", russian])
+                                                                        for d in (1, 2)]), "ok")
         store = [event(client, 20, day, args=["-2147009278", "9N0DX20HK701-Microsoft.WindowsTerminal"])
                  for day in (1, 2)]
         self.assertEqual(self.severity("windows_update", update_events=store), "ok", "the Store retries by itself")
@@ -945,6 +999,9 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(self.severity("proxy", proxy={"enabled": False, "server": "", "pac": "http://wpad/x.pac"}),
                          "warning")
         self.assertEqual(self.severity("proxy", proxy={"enabled": True, "server": "", "pac": ""}), "ok")
+        work = verdict("proxy", proxy={"enabled": True, "server": "proxy:3128", "pac": ""},
+                       managed={"domain": True, "entra": False, "mdm": False})
+        self.assertEqual((work.severity, work.items), ("info", [("item_managed", {})]))
         finding = verdict("hosts", hosts={"entries": 3, "blocked": ["update.microsoft.com"]})
         self.assertEqual((finding.severity, finding.items), ("warning", [("item_name",
                                                                           {"name": "update.microsoft.com"})]))
@@ -990,8 +1047,9 @@ def stress_facts(speeds=None, loads=None, passive=None, temperatures=None, n=60)
                       for i in range(n)]}
 
 
-def ping(lost=0.0, avg=12.0, worst=18.0, jitter=2.0):
-    return {"sent": 60, "lost": lost, "avg": avg, "worst": worst, "jitter": jitter}
+def ping(lost=0.0, avg=12.0, worst=18.0, jitter=2.0, second=None):
+    return {"sent": 60, "lost": lost, "missing": round(60 * lost / 100), "avg": avg, "worst": worst,
+            "second": worst if second is None else second, "jitter": jitter}
 
 
 def connection_facts(router=None, one=None, two=None, dns_ms=30, wifi=None):
@@ -1053,7 +1111,13 @@ class LiveTests(unittest.TestCase):
         slow = [tick(i, cpu_time=70.0, speed=45.0) for i in range(30)]
         found = self.assertRenders(verdict("cpu_live", watch=watch_facts(slow)))
         self.assertEqual((found.severity, found.line, found.params["percent"]), ("warning", "cpu_watch_slow", 45))
-        full = [tick(i, cpu=95.0, top_cpu=("game.exe", 80.0) if i % 3 else ("steam.exe", 10.0)) for i in range(30)]
+        laptop = verdict("cpu_live", watch=watch_facts(slow), power=dict(healthy()["power"], battery=True, plugged=False))
+        self.assertEqual((laptop.severity, laptop.line), ("info", "cpu_watch_slow"), "held back by design")
+        boosted = [tick(i, cpu=99.0, cpu_time=55.0) for i in range(30)]
+        self.assertNotEqual(verdict("cpu_live", watch=watch_facts(boosted)).line, "cpu_watch_full",
+                            "the utility counts turbo in")
+        full = [tick(i, cpu=95.0, cpu_time=None if i % 2 else 96.0,
+                     top_cpu=("game.exe", 80.0) if i % 3 else ("steam.exe", 10.0)) for i in range(30)]
         found = self.assertRenders(verdict("cpu_live", watch=watch_facts(full)))
         self.assertEqual((found.severity, found.line, found.params["seconds"]), ("warning", "cpu_watch_full", 30))
         self.assertEqual(found.items[0], ("item_mostly", {"name": "game.exe"}))
@@ -1092,6 +1156,17 @@ class LiveTests(unittest.TestCase):
         once = [tick(i) for i in range(30)]
         once[7]["disks"]["0 C:"] = {"busy": 50.0, "ms": 1500.0, "mbs": 20.0}  # one answer above a second is enough
         self.assertEqual(verdict("disk_latency", watch=watch_facts(once)).severity, "problem")
+        hard = [dict(healthy()["disks"][0], media="HDD", bus="SATA")]
+        self.assertEqual(verdict("disk_latency", watch=watch_facts(once), disks=hard).severity, "warning")
+        woke = [tick(i) for i in range(30)]
+        for t in woke:
+            t["disks"]["1 D:"] = {"busy": 1.0, "ms": 5.0, "mbs": 0.1}
+        woke[7]["disks"]["1 D:"] = {"busy": 50.0, "ms": 4500.0, "mbs": 1.0}
+        self.assertEqual(verdict("disk_latency", watch=watch_facts(woke)).severity, "info", "a second drive woke up")
+        for t in woke[8:28]:
+            t["disks"]["1 D:"] = {"busy": 100.0, "ms": 60.0, "mbs": 90.0}
+        found = verdict("disk_latency", watch=watch_facts(woke))
+        self.assertEqual((found.severity, found.line), ("warning", "disk_watch_full"), "its load is what matters")
         full = [tick(i) for i in range(30)]
         for i in range(8):
             full[i]["disks"]["0 C:"] = {"busy": 97.0, "ms": 15.0, "mbs": 120.0}
@@ -1168,6 +1243,9 @@ class LiveTests(unittest.TestCase):
         settling = [120.0] * 10 + [103.0] * 50  # 14%
         found = self.assertRenders(verdict("cpu_throttle", stress=stress_facts(settling)))
         self.assertEqual((found.severity, found.line), ("info", "throttle_settles"))
+        turbo = [180.0] * 10 + [120.0] * 50  # a drop of a third, still well above the rated speed
+        found = self.assertRenders(verdict("cpu_throttle", stress=stress_facts(turbo)))
+        self.assertEqual((found.severity, found.line), ("info", "throttle_settles"))
         held = [55.0] * 60
         found = self.assertRenders(verdict("cpu_throttle", stress=stress_facts(held)))
         self.assertEqual((found.severity, found.line, found.params["end"]), ("warning", "throttle_held_back", 55))
@@ -1201,12 +1279,14 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((found.severity, found.line, found.params["cls"]), ("ok", "speed_ok", "class_hdd"))
         sata = [{"id": "0", "name": "Crucial MX500", "media": "SSD", "health": "Healthy", "bus": "SATA"}]
         self.assertEqual(verdict("disk_speed", disks=sata, disk_speed=reading(520.0, 0.2)).line, "speed_ok")
+        self.assertEqual(self.assertRenders(verdict("disk_speed", disk_speed=dict(reading(2000.0, 1.0), random_ms=None))).line,
+                         "speed_ok_large", "no small reads were timed")
         self.assertEqual(verdict("disk_speed", disk_speed=None, admin=False).line, "unknown_admin")
         self.assertEqual(verdict("disk_speed", disk_speed=None).line, "unknown_read")
 
     def test_connection(self):
         found = self.assertRenders(verdict("connection"))
-        self.assertEqual((found.severity, found.line, found.params), ("ok", "connection_ok", {"avg": 12, "worst": 16, "loss": 0}))
+        self.assertEqual((found.severity, found.line, found.params), ("ok", "connection_ok", {"avg": 13, "worst": 16, "loss": 0}))
         self.assertEqual([key for key, _ in found.items], ["item_ping"] * 3 + ["item_dns_ok"])
         self.assertEqual(found.items[0][1]["name"], "ping_router")
         found = self.assertRenders(verdict("connection", connection={"gateway": None, "targets": {}, "dns_ms": None, "wifi": None}))
@@ -1221,6 +1301,24 @@ class LiveTests(unittest.TestCase):
         found = self.assertRenders(verdict("connection", connection=line))
         self.assertEqual((found.severity, found.line, found.params), ("warning", "line_unstable", {"loss": 3, "jitter": 25.0, "worst": 350}))
         self.assertEqual(found.items[-1][0], "item_line")
+        # The numbers are those of one address, not the best of each
+        mixed = connection_facts(one=ping(lost=0.0, jitter=30.0, worst=90.0), two=ping(lost=50.0, jitter=1.0, worst=20.0))
+        self.assertEqual(verdict("connection", connection=mixed).params, {"loss": 0, "jitter": 30.0, "worst": 90})
+        # One late or lost ping happens on any network
+        once = connection_facts(router=ping(lost=100 / 60, worst=250.0, second=4.0), one=ping(worst=900.0, second=30.0),
+                                two=ping(worst=900.0, second=30.0))
+        self.assertEqual(verdict("connection", connection=once).severity, "ok")
+        # A steady address that lost one ping beats one that lost none but is all over the place
+        steady = connection_facts(one=ping(lost=0.0, jitter=28.0, worst=40.0), two=ping(lost=100 / 60, jitter=0.5))
+        self.assertEqual(verdict("connection", connection=steady).severity, "ok")
+        silent = connection_facts(one=ping(lost=100.0), two=ping(lost=100.0))
+        found = self.assertRenders(verdict("connection", connection=dict(silent, reachable=True)))
+        self.assertEqual((found.severity, found.line), ("info", "internet_silent"))
+        self.assertEqual(verdict("connection", connection=dict(silent, reachable=True, dns_ms=None)).line, "dns_failed")
+        found = self.assertRenders(verdict("connection", connection=dict(silent, reachable=False)))
+        self.assertEqual((found.severity, found.line), ("warning", "internet_down"))
+        refused = {"192.168.1.1": None, "1.1.1.1": None, "8.8.8.8": None}
+        self.assertEqual(verdict("connection", connection=dict(connection_facts(), targets=refused)).severity, "unknown")
         # One good internet address is enough: the other resolver may just be far away
         self.assertEqual(verdict("connection", connection=connection_facts(one=ping(lost=50.0, jitter=80.0, worst=900.0))).severity, "ok")
         found = self.assertRenders(verdict("connection", connection=connection_facts(dns_ms=None)))
@@ -1231,12 +1329,29 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((found.severity, found.line, found.params["percent"]), ("warning", "wifi_weak", 35))
         silent = connection_facts(router=ping(lost=100.0, avg=0.0, worst=0.0, jitter=0.0))
         found = self.assertRenders(verdict("connection", connection=silent))
-        self.assertEqual((found.severity, found.line, found.params["avg"]), ("info", "router_silent", 12))
+        self.assertEqual((found.severity, found.line, found.params["avg"]), ("info", "router_silent", 13))
+        # Location is off, so Windows 11 does not tell the signal; the connection is known to be wireless all the same
+        self.assertEqual(verdict("connection", connection=dict(connection_facts(router=ping(jitter=16.0)), wireless=True))
+                         .items[-1][0], "item_home_wifi")
+
+    def test_connection_without_a_router_to_ping(self):
+        vpn = {"gateway": None, "tunnel": True, "wireless": False, "dns_ms": 30, "wifi": 80,
+               "targets": {"1.1.1.1": ping(avg=60.0, worst=80.0), "8.8.8.8": ping(avg=62.0, worst=90.0)}}
+        found = self.assertRenders(verdict("connection", connection=vpn))
+        self.assertEqual((found.severity, found.line, found.params["avg"]), ("ok", "connection_ok", 60))
+        self.assertIn("item_tunnel", [key for key, _ in found.items])
+        shaky = ping(lost=10.0, jitter=60.0, worst=500.0)
+        found = self.assertRenders(verdict("connection", connection=dict(vpn, targets={"1.1.1.1": shaky})))
+        self.assertEqual((found.severity, found.line), ("warning", "internet_unstable"))
+        # A router that ignores pings does not "answer well" either
+        found = verdict("connection", connection=connection_facts(router=ping(lost=100.0), one=shaky, two=shaky))
+        self.assertEqual(found.line, "internet_unstable")
 
     def test_ping_statistics(self):
         self.assertIsNone(diagnostics.ping_stats([]))
         stats = diagnostics.ping_stats([10, None, 14, 12, None])
         self.assertEqual((stats["sent"], stats["lost"], stats["avg"], stats["worst"]), (5, 40.0, 12.0, 14))
+        self.assertEqual((stats["missing"], stats["second"]), (2, 12))
         self.assertAlmostEqual(stats["jitter"], 3.0)  # |10-14| and |14-12| over two steps
         self.assertEqual(diagnostics.ping_stats([None, None])["lost"], 100.0)
         self.assertEqual(diagnostics.ping_stats([7])["jitter"], 0.0)
@@ -1262,8 +1377,9 @@ class LiveTests(unittest.TestCase):
 class FakeSampler(diagnostics.Sampler):
     """A sampler over made-up counter readings: the parsing is tested without the counters."""
 
-    def __init__(self, values=None, arrays=None):  # noqa: the real one opens a query
+    def __init__(self, values=None, arrays=None):  # the real one opens a query
         self.values, self.arrays, self.missing, self.names, self.cores = values or {}, arrays or {}, [], {}, 8
+        self.readings = (None, None)
 
     def value(self, key):
         return self.values.get(key)
@@ -1289,16 +1405,32 @@ class LiveReadings(unittest.TestCase):
         self.assertEqual(FakeSampler().gpu(), {})
 
     def test_busiest_programs(self):
-        arrays = {"process_id": {"_Total": 0, "Idle": 0, "chrome": 100, "chrome#1": 101, "SimpleTool": 999, "game": 300},
-                  "process_cpu": {"_Total": 800.0, "Idle": 500.0, "chrome": 80.0, "chrome#1": 40.0, "SimpleTool": 700.0,
-                                  "game": 240.0},
-                  "process_io": {"chrome": 2 * MB, "chrome#1": 50 * MB, "SimpleTool": 900 * MB, "game": 1 * MB}}
-        sampler = FakeSampler(arrays=arrays)
-        top_cpu, top_io = sampler.processes(own_pid=999)
-        self.assertEqual(top_cpu, ("game.exe", 30.0))  # 240% of one core over 8 cores; SimpleTool itself left out
-        self.assertEqual(top_io, ("chrome.exe", 50.0))  # the "#1" copy counts under the program's name
-        self.assertEqual(sampler.names, {100: "chrome.exe", 101: "chrome.exe", 999: "simpletool.exe", 300: "game.exe"})
-        self.assertEqual(FakeSampler().processes(1), (None, None))
+        sampler, second = FakeSampler(), 10_000_000
+        before = {100: ("chrome.exe", 5 * second, 0), 101: ("chrome.exe", 0, 7 * MB), 102: ("chrome.exe", 0, 0),
+                  999: ("simpletool.exe", 0, 0), 300: ("game.exe", second, 0), 400: ("old.exe", 0, 0),
+                  4: ("System", None, None)}
+        after = {100: ("chrome.exe", 6 * second, 20 * MB), 101: ("chrome.exe", second, 27 * MB),
+                 102: ("chrome.exe", 2 * second, 20 * MB),  # three processes of one program count together
+                 999: ("simpletool.exe", 9 * second, 900 * MB),  # SimpleTool itself is left out
+                 300: ("game.exe", 4 * second, 50 * MB),
+                 400: ("new.exe", 9 * second, 900 * MB),  # another program got the number of one that ended
+                 500: ("started.exe", 9 * second, 900 * MB), 4: ("System", None, None)}
+        self.assertEqual(sampler.processes(999), (None, None))
+        sampler.readings = (None, (10.0, before))
+        self.assertEqual(sampler.processes(999), (None, None), "a rate needs two readings")
+        self.assertEqual(sampler.names[300], "game.exe", "the names are known at once")
+        sampler.readings = ((10.0, before), (12.0, after))
+        self.assertEqual(sampler.processes(999), (("chrome.exe", 25.0), ("chrome.exe", 30.0)))  # 4 of 16 core-seconds
+        self.assertEqual(sampler.names, {pid: process[0] for pid, process in after.items()})
+
+    def test_processes_of_one_name_are_all_read(self):
+        sampler = FakeSampler()
+        rows = {"process_id": [("chrome", 100), ("chrome", 101), ("Idle", 0), ("svchost#1", 7), ("_Total", 0)],
+                "process_cpu": [("chrome", 1), ("chrome", 2), ("Idle", 9), ("svchost#1", None), ("_Total", 12)],
+                "process_io": [("chrome", 3)]}
+        sampler.raw = rows.get
+        self.assertEqual(sampler.read_processes(), {100: ("chrome.exe", 1, 3), 101: ("chrome.exe", 2, None),
+                                                    7: ("svchost.exe", None, None)})
 
     def test_thermal_zones(self):
         self.assertEqual(FakeSampler(arrays={"temperature_fine": {"\\_TZ.TZ00": 3181.5, "\\_TZ.TZ01": 3010.0},
@@ -1334,7 +1466,9 @@ class LiveReadings(unittest.TestCase):
         try:
             self.assertEqual(sampler.missing, [])
             self.assertTrue(sampler.collect())
-            time.sleep(0.3)
+            until = time.perf_counter() + 0.4
+            while time.perf_counter() < until:  # this process works
+                pass
             self.assertTrue(sampler.collect())
             tick_ = sampler.tick(os.getpid())
             self.assertTrue(0 <= tick_["cpu"] <= 100)
@@ -1342,8 +1476,12 @@ class LiveReadings(unittest.TestCase):
             self.assertGreater(tick_["free_mb"], 100)
             self.assertTrue(tick_["disks"])
             self.assertNotIn(os.getpid(), [None])
+            running = {pid for pid, _ in limiter.WindowsApi().processes() if pid}
+            self.assertGreater(len(running & set(sampler.names)), 0.9 * len(running), "every process, not one a name")
             self.assertIn(os.getpid(), sampler.names)
-            self.assertNotEqual((tick_["top_cpu"] or ("", 0))[0], sampler.names[os.getpid()], "SimpleTool itself is left out")
+            name, counted = sampler.processes(None)[0]
+            if name == sampler.names[os.getpid()] and tick_["top_cpu"] and tick_["top_cpu"][0] == name:
+                self.assertLess(tick_["top_cpu"][1], counted, "SimpleTool itself is left out, others of its name are not")
         finally:
             sampler.close()
         stress = diagnostics.Sampler(diagnostics.STRESS_COUNTERS)
@@ -1429,7 +1567,38 @@ class LiveReadings(unittest.TestCase):
         waiter.join(timeout=10)
         kernel32.CloseHandle(handle)
         self.assertIsNone(diagnostics.wait_chain(0xFFFFFFF0), "no such thread: no chain")
-        self.assertIsInstance(diagnostics.enable_debug_privilege(), bool)
+        self.assertEqual(diagnostics.enable_debug_privilege(), engine.is_admin(), "an administrator has the privilege")
+
+    def test_the_priority_really_changes(self):
+        """The handle of the current thread was cut to 32 bits once: the call failed and nobody noticed."""
+        done = []
+
+        def change():
+            kernel32 = ctypes.WinDLL("kernel32")
+            kernel32.GetCurrentThread.restype = wintypes.HANDLE
+            kernel32.GetThreadPriority.argtypes = [wintypes.HANDLE]
+            for priority in (-1, 15):
+                done.append((diagnostics._set_priority(priority), kernel32.GetThreadPriority(kernel32.GetCurrentThread())))
+
+        thread = threading.Thread(target=change)
+        thread.start()
+        thread.join(timeout=10)
+        self.assertEqual(done, [(True, -1), (True, 15)])
+
+    def test_readings_stay_a_second_apart_after_a_stall(self):
+        with mock.patch.object(diagnostics.time, "sleep") as sleep, \
+                mock.patch.object(diagnostics.time, "monotonic", lambda: 105.0):
+            self.assertEqual(diagnostics._wait_for_reading(100.0, 6), 100.0)
+            sleep.assert_called_once_with(1.0)
+            self.assertEqual(diagnostics._wait_for_reading(100.0, 5), 100.0)
+            self.assertEqual(diagnostics._wait_for_reading(100.0, 2), 103.0, "reading 3 comes a second from now")
+            sleep.assert_called_once()
+
+    def test_the_clock_of_the_pause_watch_runs(self):
+        clock = diagnostics._awake_clock()
+        start = clock()
+        time.sleep(0.05)
+        self.assertTrue(0.04 < clock() - start < 5, clock() - start)
 
     def test_reads_past_the_cache(self):
         """A temporary file read as the drive would be without administrator rights: the figures are real."""
@@ -1485,14 +1654,55 @@ class LiveReadings(unittest.TestCase):
             short = diagnostics.ping_many(["192.0.2.1"], rounds=50, gap=0.0, budget=0.5)
         self.assertLess(time.perf_counter() - start, 5, "the budget stops the rounds")
         self.assertLess(len(short["192.0.2.1"]), 50)
-        router = diagnostics.gateway()
-        self.assertTrue(router is None or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", router), router)
+        route = diagnostics.internet_route()
+        if route:
+            self.assertTrue(route["router"] is None or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", route["router"]), route)
+            self.assertTrue(route["kind"] and route["name"], route)
         found = diagnostics.connection(rounds=1)
-        self.assertEqual(set(found), {"gateway", "targets", "dns_ms", "wifi"})
+        self.assertEqual(set(found), {"gateway", "tunnel", "wireless", "targets", "dns_ms", "wifi"})
+        self.assertEqual(bool(found["targets"]), bool(route))
         if found["gateway"]:
             self.assertEqual(found["targets"][found["gateway"]]["sent"], 1)
             self.assertTrue(found["wifi"] is None or 0 <= found["wifi"] <= 100)
         self.assertIsInstance(diagnostics.dns_time(), (int, type(None)))
+
+    def test_the_way_to_the_internet(self):
+        cases = [  # route, whether netsh is asked, the router pinged, wireless
+            ({"router": "192.168.1.1", "kind": 6, "tunnel": False, "name": "Realtek PCIe GbE"}, False, "192.168.1.1", False),
+            ({"router": "192.168.1.1", "kind": 71, "tunnel": False, "name": "Intel Wi-Fi 6"}, True, "192.168.1.1", True),
+            ({"router": "10.0.0.1", "kind": 6, "tunnel": False, "name": "Hyper-V Virtual Ethernet"}, True, "10.0.0.1", False),
+            ({"router": None, "kind": 53, "tunnel": True, "name": "WireGuard Tunnel"}, True, None, False),
+            ({"router": None, "kind": 243, "tunnel": False, "name": "Mobile broadband"}, True, None, False)]
+        for route, asked, router, wireless in cases:
+            with mock.patch.object(diagnostics, "internet_route", lambda: route), \
+                    mock.patch.object(diagnostics, "ping_many", lambda targets, rounds: {t: [10] for t in targets}), \
+                    mock.patch.object(diagnostics, "dns_time", lambda: 5), \
+                    mock.patch.object(diagnostics, "wifi_signal", return_value=None) as signal:
+                found = diagnostics.connection(1)
+            self.assertEqual((signal.called, found["gateway"], found["wireless"], found["tunnel"]),
+                             (asked, router, wireless, route["tunnel"]), route)
+            self.assertEqual(list(found["targets"]), ([router] if router else []) + list(diagnostics.INTERNET_HOSTS))
+        with mock.patch.object(diagnostics, "internet_route", lambda: None):
+            self.assertEqual(diagnostics.connection(1)["targets"], {})
+        for name in ("TAP-Windows Adapter V9", "Wintun Userspace Tunnel", "Fortinet SSL VPN Virtual Ethernet Adapter"):
+            self.assertTrue(diagnostics.TUNNEL_NAMES.search(name), name)
+        for name in ("Realtek PCIe GbE Family Controller", "Intel(R) Wi-Fi 6E AX211 160MHz"):
+            self.assertIsNone(diagnostics.TUNNEL_NAMES.search(name), name)
+
+    def test_only_windows_file_sharing_is_knocked_on(self):
+        remotes = {"a": (r"\\nas\files", 0x20000), "b": (r"\\cloud@SSL\DavWWWRoot", 0x2E0000),
+                   "c": (r"\\wsl$\Ubuntu", None), "d": (r"\\sshfs\user@host", 0x20), "e": (r"\\" + "x" * 70 + r"\s", None)}
+
+        def read(path, name):
+            remote, provider = remotes[path[-1]]
+            return remote if name == "RemotePath" else provider
+
+        with mock.patch.object(diagnostics, "_subkeys", lambda hive, path: list(remotes)), \
+                mock.patch.object(diagnostics, "_read", read), \
+                mock.patch.object(diagnostics.socket, "create_connection",
+                                  lambda address, timeout: address[0].encode("idna") and mock.MagicMock()):
+            found = diagnostics.mapped_shares()
+        self.assertEqual([(s["drive"], s["alive"]) for s in found], [("A:", True), ("E:", False)])
 
     def test_mapped_shares_are_knocked_on(self):
         calls = []
@@ -1504,7 +1714,7 @@ class LiveReadings(unittest.TestCase):
             raise OSError("no route")
 
         with mock.patch.object(diagnostics, "_subkeys", lambda hive, path: ["z", "y", "x"]), \
-                mock.patch.object(diagnostics, "_read", lambda path, name: {
+                mock.patch.object(diagnostics, "_read", lambda path, name: None if name == "ProviderType" else {
                     r"HKCU\Network\z": r"\\nas\files", r"HKCU\Network\y": r"\\oldpc\share",
                     r"HKCU\Network\x": "not a share"}.get(path)), \
                 mock.patch.object(diagnostics.socket, "create_connection", connect):
@@ -1513,6 +1723,21 @@ class LiveReadings(unittest.TestCase):
                                  {"drive": "Y:", "remote": r"\\oldpc\share", "alive": False}])
         self.assertEqual(calls, [(("nas", 445), 0.2), (("oldpc", 445), 0.2)])
         self.assertIsInstance(diagnostics.mapped_shares(), list)
+
+    def test_full_load_lasts_until_the_last_reading(self):
+        """A stall puts the readings off; the load must not end before them, or an idle processor is judged."""
+        wait, working = diagnostics._wait_for_reading, []
+
+        def stalled(start, i):
+            if i == 1:
+                time.sleep(2.5)
+            start = wait(start, i)
+            working.append(sum(t.name.startswith("Thread") and "burn" in t.name for t in threading.enumerate()))
+            return start
+
+        with mock.patch.object(diagnostics, "_wait_for_reading", stalled):
+            diagnostics.stress(2, threads=2)
+        self.assertEqual(working, [2, 2])
 
     def test_full_load_keeps_the_processor_busy(self):
         found = diagnostics.stress(3)
@@ -1623,7 +1848,12 @@ class TweakTraces(unittest.TestCase):
         sign_in = dict(security, program="utilman.exe", debugger="cmd.exe", kind="sign_in", services=[])
         finding = verdict("blocked_tools", blocked=dict(blocked, programs=[telemetry, sign_in]))
         self.assertEqual(finding.items[0][0], "item_blocked_sign_in", "the most dangerous first")
-        self.assertFinding(verdict("blocked_tools", blocked=dict(blocked, locks=["taskmgr"])), "warning")
+        self.assertFinding(verdict("blocked_tools", blocked=dict(blocked, locks=["taskmgr"])), "warning",
+                           "blocked_locked", "Task Manager is not protection")
+        unused = verdict("blocked_tools", blocked=dict(blocked, disallowed=["old.exe"]))
+        self.assertFinding(unused, "ok", "blocked_ok", "names without the policy that uses them")
+        named = verdict("blocked_tools", blocked=dict(blocked, disallowed=["old.exe"], locks=["disallow_run"]))
+        self.assertIn(("item_lock_names", {"names": "old.exe"}), named.items)
         school = verdict("blocked_tools", blocked=dict(blocked, locks=["taskmgr"]),
                          managed={"domain": True, "entra": False, "mdm": False})
         self.assertFinding(school, "info")
@@ -1767,6 +1997,7 @@ class TweakTraces(unittest.TestCase):
         self.assertFinding(verdict("wmi_health", wmi_repository=0x80041087), "problem", "wmi_damaged")
         self.assertFinding(verdict("wmi_health", wmi=0, wmi_repository=None), "ok")
         self.assertEqual(verdict("wmi_health", wmi=None, wmi_repository=None).severity, "unknown")
+        self.assertEqual(verdict("wmi_health", wmi=None, wmi_repository=0).severity, "unknown", "WMI never answered")
 
 
 class DrivesAndStarts(unittest.TestCase):
@@ -1846,9 +2077,17 @@ class DrivesAndStarts(unittest.TestCase):
 
     def test_file_system(self):
         self.assertFinding(verdict("volume_health"), "ok", "volumes_ok")
-        for health, severity in ((1, "info"), (2, "warning"), (3, "problem")):
-            self.assertFinding(verdict("volume_health", volumes=[{"drive": "C", "health": health}]), severity,
-                               "volumes_damaged")
+        for health, status, severity, item in (
+                (1, [53261], "info", "item_volume_scan"), (1, [53262], "warning", "item_volume_fix"),
+                (2, [53263], "problem", "item_volume_repair"), (1, [], "warning", "item_volume_scan"),
+                (2, None, "problem", "item_volume_repair"), (0, 53262, "warning", "item_volume_fix"),
+                (1, [53261, 53263], "problem", "item_volume_repair")):
+            found = verdict("volume_health", volumes=[{"drive": "C", "health": health, "status": status}])
+            self.assertFinding(found, severity, "volumes_damaged")
+            self.assertEqual(found.items, [(item, {"drive": "C:"})])
+        self.assertFinding(verdict("volume_health", volumes=[{"drive": "C", "health": 0, "status": [2]}]), "ok")
+        self.assertFinding(verdict("volume_health", volumes=[]), "unknown")
+        self.assertFinding(verdict("volume_health", volumes=[{"drive": "C", "health": None}]), "unknown")
         dirty = verdict("volume_health", dirty=["C:"])
         self.assertFinding(dirty, "warning")
         self.assertEqual(dirty.items, [("item_volume_dirty", {"drive": "C:"})])
@@ -1866,8 +2105,15 @@ class DrivesAndStarts(unittest.TestCase):
         once = verdict("boot_time", perf_events=healthy()["perf_events"] + driver[:1])
         self.assertEqual(once.line, "boot_time_ok", "once can be a one-off")
         heavy = [culprit(103, "Slow Service", 4000, days_ago=d) for d in (1, 3)] + \
-            [culprit(203, "Backup Service", 2500, days_ago=d) for d in (1, 3)]
+            [culprit(102, "Slow Driver", 2500, days_ago=d) for d in (1, 3)]
         self.assertFinding(verdict("boot_time", perf_events=healthy()["perf_events"] + heavy), "warning")
+        stopping = [culprit(203, "Backup Service", 9000, days_ago=d) for d in (1, 3)]
+        late = verdict("boot_time", perf_events=healthy()["perf_events"] + stopping)
+        self.assertFinding(late, "info", "shutdown_slowed", "it does not make the start longer")
+        self.assertEqual(late.params["names"], "Backup Service")
+        both = verdict("boot_time", perf_events=healthy()["perf_events"] + heavy[:2] + stopping)
+        self.assertFinding(both, "info", "boot_slowed")
+        self.assertEqual((both.params["names"], len(both.items)), ("Slow Service", 2))
         apps = [culprit(101, "pycharm64.exe", 90_000, days_ago=d) for d in (1, 3, 6)]
         self.assertEqual(verdict("boot_time", perf_events=healthy()["perf_events"] + apps).line, "boot_time_ok",
                          "programs opened right after sign-in do not count")
@@ -2007,6 +2253,11 @@ class ProtectionAndRecovery(unittest.TestCase):
                            msg="an organization manages Tamper Protection")
         self.assertIsNone(verdict("defender", defender={"mode": "Passive Mode", "realtime": False, "tamper": False}),
                           "another antivirus is at work")
+        unread = {"mode": "Normal", "realtime": True, "tamper": None}
+        self.assertFinding(verdict("defender", defender=unread), "ok", msg="Tamper Protection could not be read")
+        self.assertFinding(verdict("defender", defender=dict(unread, tamper=False),
+                                   windows=dict(healthy()["windows"], server=True)), "ok")
+        self.assertFinding(verdict("defender", threats=None), "unknown")
         self.assertEqual(verdict("defender", defender_exclusions=None, threats=None, admin=False).line,
                          "unknown_admin")
         # Without administrator rights only the threats can be read: no claim about the exclusions
@@ -2082,6 +2333,9 @@ class ProtectionAndRecovery(unittest.TestCase):
         self.assertFinding(verdict("accounts", account_settings={"hidden": [], "autologon_password": True}),
                            "warning")
         self.assertEqual(verdict("accounts", local_users=None, account_settings=None).severity, "unknown")
+        self.assertFinding(verdict("accounts", local_users=None), "unknown", msg="half of it was not read")
+        self.assertFinding(verdict("accounts", account_settings=None), "unknown")
+        self.assertFinding(verdict("accounts", local_users=guest, account_settings=None), "warning")
 
     def test_network_exposure(self):
         self.assertFinding(verdict("network_exposure"), "ok", "exposure_ok")
@@ -2101,6 +2355,13 @@ class ProtectionAndRecovery(unittest.TestCase):
                            "warning")
         self.assertFinding(verdict("network_exposure", remote_desktop=dict(desktop, wrapper=True)), "info")
         self.assertEqual(verdict("network_exposure", firewall=None, remote_desktop=None).severity, "unknown")
+        self.assertFinding(verdict("network_exposure", firewall=None), "unknown")
+        self.assertFinding(verdict("network_exposure", smb1=None), "ok", "firewall_ok")
+        render_all([verdict("network_exposure", smb1=None)])
+        stopped = [("mpssvc", "Windows Defender Firewall", "firewall")]
+        self.assertFinding(verdict("network_exposure", disabled_services=stopped), "problem", "exposure_open",
+                           "on in the settings, but nothing runs it")
+        self.assertFinding(verdict("network_exposure", disabled_services=stopped, firewall_products=["ESET Firewall"]), "ok")
 
     def test_remote_tools(self):
         programs = {"anydesk": ("AnyDesk", "9.5"), "parsec": ("Parsec", "150"),
@@ -2218,6 +2479,72 @@ class Facts(unittest.TestCase):
         self.assertNotIn("whea", facts, "a part that failed stays missing")
         self.assertEqual(diagnostics.finish_powershell(Process(b"not json")), {})
 
+        class Hanging(Process):
+            killed = False
+
+            def communicate(self, timeout=None):
+                if not self.killed:
+                    raise subprocess.TimeoutExpired("powershell", timeout)
+                return self.out, b""
+
+            def kill(self):
+                self.killed = True
+
+        parts = b'\xef\xbb\xbf{"disks":[{"id":"0","name":"SSD"}]}\r\n{"image":"Healthy","wmi":0}\r\n{"video":[{"na'
+        facts = diagnostics.finish_powershell(Hanging(parts), timeout=1)
+        self.assertEqual((facts["disks"], facts["image"], facts["wmi"]), ([{"id": "0", "name": "SSD"}], "Healthy", 0),
+                         "a part that hangs does not take the others along")
+        self.assertNotIn("video", facts)
+
+    def test_graphics_events_come_out_as_a_plain_list(self):
+        """Run by PowerShell itself on made-up events: a list inside a list was dropped as unreadable."""
+        line = re.search(r"\$r\.live_events = (.+?)\} catch", diagnostics.POWERSHELL_SCRIPT, re.DOTALL).group(1)
+        for n in (0, 1, 2):
+            events = ", ".join(["@{ time = '2026-10-05T12:00:00'; args = 1, 2, 'LiveKernelEvent', 4, 5, 6 }"] * n)
+            script = ("$r = @{}; $since = 0; function Events($filter) { return ,@(" + events + ") }; $r.live_events = "
+                      + line + "; $r | ConvertTo-Json -Depth 5 -Compress")
+            out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                 capture_output=True, timeout=60, creationflags=engine.CREATE_NO_WINDOW).stdout
+
+            class Answer:
+                def communicate(self, timeout=None):
+                    return out, b""
+
+            self.assertEqual(len(diagnostics.finish_powershell(Answer())["live_events"]), n, out)
+
+    def test_every_part_of_the_script_is_sent_on_its_own(self):
+        script = diagnostics.POWERSHELL_SCRIPT
+        parts = len(re.findall(r"(?m)^try \{", script))
+        self.assertGreater(parts, 30)
+        self.assertEqual(len(re.findall(r"(?m)^Report\ntry \{", script)), parts)
+        self.assertTrue(script.rstrip().endswith("Report"))
+
+    def test_report_folders_name_the_program(self):
+        tail = "_5b8b1c2d9f0e4a7c6d5e4f3a2b1c0d9e8f7a6b5c_0a1b2c3d_cab_12ab34cd"
+        for folder, program in (("AppCrash_game.exe" + tail, "game.exe"), ("AppHang_ffxiv_dx11.exe" + tail, "ffxiv_dx11.exe"),
+                                ("AppCrash_SystemSettings.ex" + tail, "SystemSettings.exe"),
+                                ("Critical_tool.exe" + tail, "tool.exe"), ("Critical_10.0.26100.1" + tail, None),
+                                ("NonCritical_x64" + tail, None), ("Kernel_141" + tail, None), ("AppCrash", None)):
+            self.assertEqual(diagnostics.wer_program(folder), program, folder)
+
+    def test_a_folder_size_leaves_junctions_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real, inside = os.path.join(tmp, "real"), os.path.join(tmp, "temp")
+            os.mkdir(real)
+            os.mkdir(inside)
+            with open(os.path.join(real, "big.bin"), "wb") as f:
+                f.write(b"x" * 5000)
+            with open(os.path.join(inside, "own.bin"), "wb") as f:
+                f.write(b"x" * 100)
+            link = os.path.join(inside, "link")
+            subprocess.run(["cmd.exe", "/c", "mklink", "/J", link, real], check=True, capture_output=True)
+            try:
+                self.assertEqual(diagnostics.folder_size(inside)["size"], 100)
+                report = diagnostics.temp_report(inside)
+                self.assertEqual((report["size"], report["files"]), (100, 1))
+            finally:
+                os.rmdir(link)
+
     def test_the_script_only_reads(self):
         # The cmdlets with a changing verb only read: the health Windows has already recorded, and the list of a
         # volume's BitLocker key protectors
@@ -2282,8 +2609,9 @@ class ThisPc(unittest.TestCase):
             self.assertGreater(speed["sequential"], 0)
             self.assertIn(speed["source"], ("disk", "files"))
         self.assertIn("gateway", connection)
+        self.assertEqual(set(connection["targets"]) - {connection["gateway"]},
+                         set(diagnostics.INTERNET_HOSTS) if connection["targets"] else set())
         if connection["gateway"]:
-            self.assertEqual(set(connection["targets"]), {connection["gateway"], *diagnostics.INTERNET_HOSTS})
             self.assertEqual(connection["targets"][connection["gateway"]]["sent"], 2)
         self.assertIsInstance(shares, list)
         self.assertIsNotNone(diagnostics.wait_chain(threading.main_thread().native_id))

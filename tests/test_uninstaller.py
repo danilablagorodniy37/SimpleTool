@@ -18,6 +18,7 @@ import uninstaller
 from uninstaller import Program
 
 PROFILE = r"C:\Users\A"  # a made-up user profile for the tests, secret-scan: allow
+NO_ENTRY = r"HKCU\Software\SimpleTool-no-such-entry"  # the key of a program whose entry has gone
 
 
 class Names(unittest.TestCase):
@@ -368,7 +369,7 @@ class Icons(unittest.TestCase):
 class Uninstaller(unittest.TestCase):
     def test_waits_for_what_the_uninstaller_starts(self):
         # Like Inno Setup: the uninstaller starts a copy of itself and quits at once; the copy does the work
-        program = Program("k", "Demo", uninstall='cmd.exe /c start "" /b cmd.exe /c ping -n 2 127.0.0.1 ^>nul & exit 3')
+        program = Program(NO_ENTRY, "Demo", uninstall='cmd.exe /c start "" /b cmd.exe /c ping -n 2 127.0.0.1 ^>nul & exit 3')
         start = time.monotonic()
         code = uninstaller.run_uninstaller(program)
         self.assertEqual(code, 3)
@@ -376,11 +377,31 @@ class Uninstaller(unittest.TestCase):
 
     def test_does_not_wait_for_the_browser_it_opened(self):
         # The page "why are you leaving?": the browser stays open long after the uninstaller has finished
-        program = Program("k", "Demo", uninstall='cmd.exe /c start "" /b ping -n 6 127.0.0.1 >nul & exit 0')
+        program = Program(NO_ENTRY, "Demo", uninstall='cmd.exe /c start "" /b ping -n 6 127.0.0.1 >nul & exit 0')
         start = time.monotonic()
         with mock.patch.object(uninstaller, "_default_browser", lambda: "ping.exe"):
             self.assertEqual(uninstaller.run_uninstaller(program), 0)
         self.assertLess(time.monotonic() - start, 3)
+
+    def test_does_not_wait_for_ever_for_a_program_left_in_the_background(self):
+        program = Program(NO_ENTRY, "Demo",
+                          uninstall='cmd.exe /c start "" /b ping -n 8 127.0.0.1 >nul & exit 0')
+        with mock.patch.multiple(uninstaller, JOB_POLL=0.1, LEFT_RUNNING=0.5):
+            start = time.monotonic()
+            self.assertEqual(uninstaller.run_uninstaller(program), 0)
+            self.assertLess(time.monotonic() - start, 4)
+            # A window of it means the uninstaller still asks something: it is waited for
+            looks = iter([True] * 15)
+            with mock.patch.object(uninstaller, "_has_window", lambda pids: next(looks, False)):
+                start = time.monotonic()
+                uninstaller.run_uninstaller(program)
+            self.assertGreater(time.monotonic() - start, 1.5)
+            # The entry goes late: what the uninstaller still does after that is waited for again
+            began = time.monotonic()
+            with mock.patch.object(uninstaller.engine, "key_exists", lambda key: time.monotonic() - began < 2):
+                uninstaller.run_uninstaller(program)
+            self.assertGreater(time.monotonic() - began, 2.4)
+        self.assertFalse(uninstaller._has_window([4]), "the System process has no window")
 
     def test_what_is_only_opened_by_an_uninstaller(self):
         chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe"

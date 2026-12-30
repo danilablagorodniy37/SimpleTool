@@ -740,7 +740,7 @@ def backup_path():
 FILE_TRIES, FILE_WAIT = 5, 0.1
 
 
-def _when_free(action):
+def when_free(action):
     """action(), tried again for a moment while another program holds the file."""
     for left in reversed(range(FILE_TRIES)):
         try:
@@ -758,7 +758,7 @@ def write_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.flush()
         os.fsync(f.fileno())
-    _when_free(lambda: os.replace(tmp, path))
+    when_free(lambda: os.replace(tmp, path))
 
 
 def load_backup():
@@ -769,7 +769,7 @@ def load_backup():
             return json.load(f)
 
     try:
-        backup = _when_free(read)
+        backup = when_free(read)
         if isinstance(backup, dict):
             return backup
     except FileNotFoundError:

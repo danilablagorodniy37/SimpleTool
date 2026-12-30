@@ -290,7 +290,7 @@ TEXTS = {
         "snap_working": "Restoring the snapshot…",
         "snap_saving": "Taking a snapshot…",
         "snap_saved": "Snapshot saved.",
-        "snap_restored": "Settings restored to the snapshot from {date}.",
+        "snap_restored": "Settings restored to the snapshot from {date}.{after}",
         "snap_admin": "Restoring snapshots and restore points needs administrator rights.",
         "rp_working": "Creating a Windows restore point… This can take a minute.",
         "rp_done": "Windows restore point created.",
@@ -1049,7 +1049,9 @@ TEXTS = {
                      "How much RAM Windows can use. Windows 10 and 11 with a browser and a few programs need about 8 GB "
                      "to run smoothly; with 4 GB or less the PC uses the page file all the time and slows down. Windows "
                      "reports a little less than is installed, because part of it is reserved for the graphics and the "
-                     "firmware. The only real fix is more memory."),
+                     "firmware. If it can use much less than is installed, more memory does not help: check Maximum "
+                     "memory in msconfig → Boot → Advanced options, the memory settings in the BIOS, and that every "
+                     "module sits firmly. Otherwise the only real fix is more memory."),
         "pagefile": ("Page file",
                      "The page file is where Windows keeps memory that is not needed right now, and it sets how much "
                      "memory programs may take in total (the commit limit). When it is off or the limit is almost used "
@@ -1283,7 +1285,7 @@ TEXTS = {
                              "themselves on PCs that support it. If a game has run worse since, you can turn it off "
                              "in Windows Security → Device security → Core isolation, but the PC loses that "
                              "protection. Otherwise keep it on."),
-        "network": ("IP address conflicts",
+        "network": ("Local network",
                     "Windows records when another device on the local network uses the same IP address as this PC. "
                     "Then the connection drops or the internet works only now and then. Usually a device has a fixed "
                     "address that the router also hands out. Restart the router, and give fixed addresses only "
@@ -1596,7 +1598,8 @@ TEXTS = {
                        "line or the provider, or someone at home uploading or downloading heavily: test again with "
                        "other devices off, then call the provider. Good figures everywhere mean the freezes in an "
                        "online game do not come from the network, at least during this test. Some routers are set not "
-                       "to answer pings: judge by the internet rows then. The pings carry nothing about the PC."),
+                       "to answer pings: judge by the internet rows then. If neither internet address answers, SimpleTool tries to connect "
+                       "to them once. The pings carry nothing about the PC."),
         "dead_shares": ("Mapped network drives",
                         "Network drives mapped to a letter (Z:, for example) whose server does not answer on the file "
                         "sharing port. File Explorer, Open and Save windows and Office wait on such a drive before "
@@ -1694,6 +1697,8 @@ TEXTS = {
         "item_bsod": "{date}: stop code {code}",
         "item_reset": "{date}: turned off without shutting down",
         "crash_files": "Crash reports outside the Windows log in the last {days} days: {n}, most of all {name}",
+        "item_crash_files_some_hidden": "Windows recorded only some of these crashes: the other programs closed themselves "
+                                        "before Windows Error Reporting noticed",
         "crash_files_ok": "No program kept crash reports of its own in the last {days} days",
         "item_crash_files": "{name}: {n} crash reports, last on {date}, in {folder}",
         "item_crash_files_hidden": "These crashes are not in Event Viewer or Reliability Monitor: the program closed itself before Windows "
@@ -1798,6 +1803,7 @@ TEXTS = {
         "ram_reserved": "Windows can use only {total} of the {installed} installed",
         "boot_ok": "No limits and no debugging options",
         "boot_changed": "Changed options: {n}",
+        "item_numproc_bios": "Windows uses {n} of {total} logical processors (boot options or a BIOS setting)",
         "item_numproc": "Windows uses {n} of {total} logical processors (boot options)",
         "item_maxmem": "Memory is limited by a boot option: {option}",
         "item_testsigning": "Test mode is on: unsigned drivers can load, and anti-cheats such as Riot Vanguard and "
@@ -1857,7 +1863,7 @@ TEXTS = {
         "pagefile_small": "The page file is limited to {size}",
         "pagefile_drive": "The page file is set on drive {drive}, which is not there",
         "pagefile_no_room": "The page file cannot grow: drive {drive} is almost full",
-        "pagefile_missing": "Windows could not create the page file",
+        "pagefile_missing": "The page file is not in use: restart the PC; if this stays, Windows could not create it",
         "item_numproc_option": "The boot option {option} limits the processors",
         "item_hpet": "The HPET timer is forced as the system clock (useplatformclock)",
         "item_removable": "All of them come from removable drives or from a drive that is not connected now, which is "
@@ -1868,6 +1874,8 @@ TEXTS = {
         "item_hint_overlay": "{module} belongs to the {product} overlay: turn it off for this program",
         "item_hint_gpu": "{module} is part of the graphics driver: reinstall the driver cleanly",
         "item_hint_disk": "Error {code}: Windows could not read the program from the drive",
+        "item_hint_illegal": "A program ran an instruction the processor does not know: it needs a newer processor, or "
+                             "memory or processor settings are unstable (overclocking, XMP/EXPO, undervolting)",
         "item_hint_unstable": "Many different programs crash inside Windows' own code: memory or processor settings "
                               "may be unstable (overclocking, XMP/EXPO, undervolting)",
         "item_wer_off": "Windows Error Reporting is off, so hangs of the graphics card are not recorded",
@@ -1963,6 +1971,7 @@ TEXTS = {
         "wu_paused": "Updates are paused until {date}",
         "vram_short": "The desktop ran out of video memory {n} times in the last {days} days, last on {date} ({name})",
         "boot_time_ok": "Windows starts in about {seconds} s; nothing slows it down again and again",
+        "shutdown_slowed": "Windows starts in about {seconds} s; the shutdown is delayed by {names}",
         "boot_slowed": "Windows starts in about {seconds} s; slowed down by {names}",
         "item_slow_driver": "Driver {name}: +{seconds} s, in {n} starts",
         "item_slow_service": "Service {name}: +{seconds} s, in {n} starts",
@@ -1992,6 +2001,7 @@ TEXTS = {
         "item_volume_fix": "{drive} has errors Windows can fix while it runs",
         "item_volume_repair": "{drive} needs a full repair (chkdsk /f)",
         "item_volume_dirty": "{drive} will be checked at the next start",
+        "platform_ok_no_store": "Windows Security and WebView2 are in place",
         "platform_ok": "The Store, Windows Security and WebView2 are in place",
         "platform_missing": "Parts of Windows removed: {n}",
         "item_no_store": "The Microsoft Store is removed",
@@ -2006,6 +2016,7 @@ TEXTS = {
         "wmi_damaged": "The WMI repository is damaged (error {code})",
         "blocked_ok": "No program is blocked from starting",
         "blocked_protection": "Blocked or locked: {n}, protection among them",
+        "blocked_locked": "Windows tools blocked or locked: {n}",
         "blocked_windows": "Windows programs blocked from starting: {n}",
         "item_blocked_sign_in": "{name} on the sign-in screen starts {debugger} instead",
         "item_blocked_hijack": "{name} starts {debugger} from a user folder instead",
@@ -2039,6 +2050,7 @@ TEXTS = {
         "item_exclusions": "Exclusions in all: {n}",
         "item_exclusions_unknown": "Only administrators can read the exclusions",
         "item_tamper_off": "Tamper Protection is off: other programs can turn Defender off",
+        "firewall_ok": "The firewall is on; whether the old file sharing (SMB 1.0) is on could not be read",
         "exposure_ok": "The firewall is on; nothing old or open is exposed",
         "exposure_open": "Open to the network: {n}",
         "item_firewall_off_private": "The firewall is off for private networks",
@@ -2146,6 +2158,7 @@ TEXTS = {
         "speed_very_slow": "{name} reads at {seq} MB/s: very slow",
         "ssd_slow": "{name} is an SSD but reads like a hard disk: {seq} MB/s, {ms} ms per small read",
         "nvme_below_class": "{name} reads at {seq} MB/s: below what an NVMe drive does",
+        "speed_ok_large": "{name}: {seq} MB/s ({cls})",
         "speed_ok": "{name}: {seq} MB/s, {ms} ms per small read ({cls})",
         "class_nvme": "NVMe SSD speed",
         "class_sata": "SATA SSD speed",
@@ -2157,8 +2170,15 @@ TEXTS = {
         "connection_offline": "Not connected to a network: nothing to test",
         "router_unstable": "The link to the router is unstable: {loss}% of pings lost, worst {worst} ms, jitter "
                            "{jitter} ms",
+        "internet_silent": "The internet addresses do not answer pings: this network probably blocks them. "
+                           "Connections do get through",
+        "internet_unstable": "The connection to the internet is unstable: {loss}% lost, jitter {jitter} ms, worst "
+                             "{worst} ms",
+        "item_tunnel": "The connection goes through a VPN, so these times include its server. Turn it off and test "
+                       "again to see the line itself",
         "line_unstable": "The internet line is unstable while the router answers well: {loss}% lost, jitter {jitter} "
                          "ms, worst {worst} ms",
+        "internet_down": "The internet does not answer: neither pings nor connections get through",
         "dns_failed": "Name lookup (DNS) failed: web pages and game logins hang at “connecting”",
         "wifi_weak": "The Wi-Fi signal is weak: {percent}%",
         "router_silent": "The router does not answer pings (some are set that way); the internet answers in {avg} ms",

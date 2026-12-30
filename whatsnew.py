@@ -6,6 +6,35 @@ CHANGELOG.md has the full list for GitHub; these are the few lines a user wants 
 from updates import parse_version
 
 NOTES = {
+    "0.16.1": {
+        "en": [
+            "A revision of the whole program: dozens of mistakes found and fixed.",
+            "Troubleshooting is more accurate: it no longer reports harmless things such as a hard disk waking up, a "
+            "laptop on battery or a network that blocks pings, says so when something could not be read, and notices "
+            "more real problems.",
+            "Removing programs is safer and does not wait for a browser the uninstaller opened. Backups survive when "
+            "another program holds the file.",
+            "Ctrl+A, Ctrl+F and the clipboard shortcuts work with the Russian and Ukrainian keyboard layouts.",
+        ],
+        "ru": [
+            "Ревизия всей программы: найдены и исправлены десятки ошибок.",
+            "«Поиск проблем» стал точнее: не сообщает о безобидном, вроде просыпающегося жёсткого диска, ноутбука от "
+            "батареи или сети, которая блокирует пинг, говорит, если что-то не удалось прочитать, и замечает больше "
+            "настоящих проблем.",
+            "Удаление программ безопаснее и не ждёт браузер, который открыл деинсталлятор. Резервные копии не "
+            "пострадают, если файл занят другой программой.",
+            "Ctrl+A, Ctrl+F и клавиши буфера обмена работают и в русской раскладке.",
+        ],
+        "uk": [
+            "Ревізія всієї програми: знайдено й виправлено десятки помилок.",
+            "«Пошук проблем» став точнішим: не повідомляє про безпечне, як-от жорсткий диск, що прокидається, ноутбук "
+            "від батареї чи мережу, яка блокує пінг, каже, якщо щось не вдалося прочитати, і помічає більше справжніх "
+            "проблем.",
+            "Видалення програм безпечніше й не чекає на браузер, який відкрив деінсталятор. Резервні копії не "
+            "постраждають, якщо файл зайнятий іншою програмою.",
+            "Ctrl+A, Ctrl+F і клавіші буфера обміну працюють і в українській розкладці.",
+        ],
+    },
     "0.16": {
         "en": [
             "Troubleshooting now ends with live tests, so the check takes about two minutes: half a "

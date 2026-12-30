@@ -100,16 +100,37 @@ def set_window_icon(window, path):
         except AttributeError:  # Windows 10 before 1607
             sizes = {1: user32.GetSystemMetrics(11), 0: user32.GetSystemMetrics(49)}
         for kind, size in sizes.items():  # 1 is ICON_BIG (taskbar, Alt+Tab), 0 is ICON_SMALL (title bar)
-            icon = user32.LoadImageW(None, path, 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+            icon = _icons.get((path, size))
+            if not icon:  # IMAGE_ICON, LR_LOADFROMFILE
+                icon = _icons[path, size] = user32.LoadImageW(None, path, 1, size, size, 0x10)
             if icon:
                 user32.SendMessageW(hwnd, 0x80, kind, icon)  # WM_SETICON
     except (AttributeError, OSError):
         pass
 
 
+def work_area(window):
+    """(left, top, right, bottom) of the screen a window is on, without the taskbar. A screen left of or above the
+    main one has negative coordinates."""
+    try:
+        user32 = ctypes.WinDLL("user32")
+        user32.GetParent.restype = user32.MonitorFromWindow.restype = ctypes.c_void_p
+        user32.GetParent.argtypes = [ctypes.c_void_p]
+        user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        info = (ctypes.c_long * 10)(40)  # MONITORINFO: its size, the screen, the work area, flags
+        monitor = user32.MonitorFromWindow(user32.GetParent(window.winfo_id()), 2)  # MONITOR_DEFAULTTONEAREST
+        if monitor and user32.GetMonitorInfoW(monitor, info):
+            return tuple(info[5:9])
+    except (AttributeError, OSError):
+        pass
+    return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight()
+
+
 # --- Images ---
 
 _cache = {}
+_icons = {}  # (path, size) -> icon handle: every dialog wears the same two
 
 
 def _image(key, width, height, pixel):

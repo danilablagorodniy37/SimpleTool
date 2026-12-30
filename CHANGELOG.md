@@ -2,6 +2,38 @@
 
 The release workflow publishes the section of the tagged version as the notes of the GitHub release.
 
+## 0.16.1
+
+A revision of the whole program: dozens of mistakes found and fixed.
+
+**Programs**
+- What an uninstalled program left: the folder of a program that came back as a new entry after an update is no longer offered as a leftover of the old one, and the folders of installed programs are protected even when their entry does not name them.
+- An uninstall no longer waits for a browser, Explorer or a background process that the uninstaller left open. Declining the Windows consent prompt is not an error.
+
+**Tweaks, backups and snapshots**
+- A backup file held by another program for a moment is read again and never taken for an empty one. Settings that could not be read are not overwritten.
+- A new restore point is recognised also when the space for restore points is full.
+- One tweak that fails no longer stops the others, and the message counts only those that were applied. Explorer and other settings take effect after restoring a snapshot too.
+- Your own "Restart" shortcut is never taken for SimpleTool's.
+
+**Troubleshooting**, what it measures
+- Processes of the same name are counted together: the busiest program of the watch and the program behind a frozen window are named correctly.
+- The watch for pauses of the system really runs at the highest priority now, and sleep is not counted as a pause.
+- The connection test finds the router also with a VPN or several adapters. Networks that block pings, a single late ping and Wi-Fi without location access are not reported as a bad connection.
+- When Windows answers slowly, what was read so far is kept instead of being lost.
+
+**Troubleshooting**, what it says
+- No longer reported as problems: hits of other Windows components among program crashes, a hard disk or USB drive waking up, errors of drives unplugged since, a processor settling from a short turbo, a laptop on battery, updates replaced by a newer one, the proxy and update policies of a company's PC, one memory module in a mini PC with an Intel N processor, processor graphics using their share of memory.
+- Now noticed: 14th Gen Intel processors with old microcode, file system damage by what Windows says the drive needs, a firewall whose service is turned off, programs that ran an unknown instruction.
+- What could not be read is shown as not checked, not as fine.
+
+**Terms of use** now also name the connection test, which came with 0.16: the text said that SimpleTool connects to the internet only for updates. SimpleTool asks to accept them again.
+
+**Window**
+- Ctrl+A, Ctrl+F and the clipboard shortcuts work with the Russian and Ukrainian keyboard layouts.
+- Dialogs open on the screen the window is on and fit it; closing one returns to the one before. The language can be changed at any moment: messages follow it.
+- The numbers on the overview stay up to date, a page keeps your typing and ticks while its lists are read again, and updates are looked for once a day also when SimpleTool stays open.
+
 ## 0.16
 
 **Troubleshooting** now ends with live tests, the rules of blagotech's PC diagnostic kit built in. They run as part of every check, which now takes about two minutes instead of a few seconds; the window stays usable meanwhile, and the scan screen shows each part as it finishes.

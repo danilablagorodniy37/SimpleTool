@@ -58,6 +58,15 @@ class Animator:
     def cancel(self, key):
         self.tweens.pop(key, None)
 
+    def finish(self, key):
+        """Takes a running animation to its end at once."""
+        tween = self.tweens.pop(key, None)
+        if tween:
+            try:
+                tween[2](1.0)
+            except tk.TclError:  # the widget is already deleted
+                pass
+
     def _tick(self):
         now = time.perf_counter()
         for key, tween in list(self.tweens.items()):
@@ -182,6 +191,7 @@ def round_points(x1, y1, x2, y2, r):
 
 def fade_in(animator, key, widgets, delay=0.0, duration=0.32):
     """Fades text in: label colors go smoothly from the background color to their own."""
+    animator.finish(key)  # a fade still running would leave its half-way colors to be taken for the labels' own
     items = []
     for widget in widgets:
         if isinstance(widget, tk.Label) and not widget.cget("image"):

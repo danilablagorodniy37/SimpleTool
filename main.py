@@ -40,9 +40,10 @@ from theme import C, CATEGORY_COLORS, lerp, mix
 from widgets import (Animator, Card, CheckBox, Flow, GradientButton, Meter, Pill, ProgressBar, Ring, ScanRings,
                      Segmented, Spinner, Stepper, Toast, Toggle, descendants, ease_in_out, fade_in, round_points)
 
-VERSION = "0.16"
+VERSION = "0.16.1"
 SUPPORT_EMAIL = "service@blagotech.uk"  # bug reports and questions
-UPDATE_CHECK_EVERY = datetime.timedelta(days=1)  # the automatic check at start, unless turned off in Help
+UPDATE_CHECK_EVERY = datetime.timedelta(days=1)  # the automatic check, unless turned off in Help
+UPDATE_LOOK_MS = 3 * 3600 * 1000  # how often it is looked at whether the check is due
 BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 ICON_PATH = os.path.join(BASE_DIR, "assets", "app.ico")
 PAGES = ["overview", "diagnostics"] + tweaks.CATEGORIES + ["programs", "startup", "memory", "snapshots"]
@@ -96,16 +97,31 @@ def severity_color(severity):
     return {"problem": C["bad"], "warning": C["warn"], "info": C["accent"], "ok": C["ok"], "unknown": C["dim"]}[severity]
 
 
+settings_unread = False  # the file is there but could not be read: nothing is written over it
+
+
 def load_settings():
+    global settings_unread
+    path = os.path.join(engine.data_dir(), "settings.json")
+
+    def read():
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    settings_unread = False
     try:
-        with open(os.path.join(engine.data_dir(), "settings.json"), encoding="utf-8") as f:
-            settings = json.load(f)
+        settings = engine.when_free(read)
         return settings if isinstance(settings, dict) else {}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
+        return {}
+    except OSError:
+        settings_unread = True
         return {}
 
 
 def save_settings(settings):
+    if settings_unread:
+        return
     try:
         engine.write_json(os.path.join(engine.data_dir(), "settings.json"), settings)
     except OSError:
@@ -140,6 +156,19 @@ def effect_keys(effects):
     return keys
 
 
+def settle_effects(effects):
+    """Restarts Explorer when the changes need it. Returns (what they still need: a set for effect_keys, an error or
+    None); Explorer that was not restarted leaves the user to sign out."""
+    if "explorer" not in effects:
+        return effects, None
+    error = None
+    try:
+        restarted = engine.restart_explorer()
+    except OSError as exc:
+        restarted, error = False, str(exc)
+    return effects if restarted else effects - {"explorer"} | {"signout"}, error
+
+
 def relaunch_as_admin():
     """Restarts the program as administrator. Returns the ShellExecute code (above 32 means success)."""
     if getattr(sys, "frozen", False):
@@ -170,8 +199,8 @@ def collect_scan(report=lambda step: None):
         result["programs"] = len(uninstaller.installed_programs())
         entries = startup.entries(impact=[])
         result["startup"] = (sum(entry.enabled for entry in entries), len(entries))
-    except OSError:
-        pass
+    except Exception:  # two numbers of the overview: an odd entry of some program must not cost the whole scan
+        log_error(traceback.format_exc())
     return result
 
 
@@ -183,6 +212,7 @@ class App:
         self.other_account = engine.other_account()  # started with another account's password: (it, signed in)
         self.error_shown = False  # an unexpected error is shown once per session, every one goes to error.log
         self.checking_updates = False
+        self.update_asked = False  # the user waits for the answer of the check that is running
         self.available_update = None  # what a check found: shown as a dot on Help and an Update item in its menu
         root.report_callback_exception = self.report_error
         self.settings = load_settings()
@@ -220,6 +250,8 @@ class App:
         self.show_all_installed = False
         self.programs = None      # [uninstaller.Program] of the Programs page; read in the background when it opens
         self.programs_loading = False
+        self.programs_again = self.store_again = False  # the list changed while it was being read
+        self.fresh_counts = {}    # numbers of a scan newer than the lists of programs and startup entries
         self.programs_gone = []   # (program, leftovers, date) of programs removed without SimpleTool
         self.program_locations = {}  # registry key of a program -> (its folder, its exe or None), when known
         self.program_selected = set()  # registry keys of the programs ticked to be uninstalled together
@@ -228,6 +260,7 @@ class App:
         self.program_rows = []    # (program, card) of the page, to filter and sort without rebuilding it
         self.program_query = ""
         self.program_search = None  # the variable of the search field
+        self.program_entry = None   # the search field itself, while the page has one
         self.program_sort = "name"
         self.startup = None       # [startup.Entry] of the Startup page; read in the background when it opens
         self.startup_loading = False
@@ -237,6 +270,7 @@ class App:
         self.search_query = ""    # the text of the sidebar's search field: the "search" page lists matching tweaks
         self.search_return = "overview"  # the page to go back to when the search field is cleared
         self.search_job = None
+        self.open_menu = None     # the drop-down menu opened last
         self.slide_offset = 0     # px the page content is still below its place while it slides in
         self.program_source = "desktop"  # the Programs page shows "desktop" programs or Microsoft "store" apps
         self.store_apps = None    # [storeapps.StoreApp] of this account; read the first time the Store view opens
@@ -270,7 +304,8 @@ class App:
             root.after(300, lambda: self.show_terms(first_run=True))
         else:
             root.after(600, self.startup_dialogs)
-        self.start_jobs = [root.after(1500, self.remove_previous_exe), root.after(4000, self.daily_update_check)]
+        self.start_jobs = [root.after(1500, self.remove_previous_exe)]
+        self.update_job = root.after(4000, self.daily_update_check)
 
     def bind_keys(self):
         """F5 reads the page again, Ctrl+A ticks every tweak of the page, Esc leaves the search."""
@@ -294,6 +329,23 @@ class App:
         self.root.bind("<Control-a>", select_all)
         self.root.bind("<Control-A>", select_all)
         self.root.bind("<Escape>", escape)
+
+        def other_layout(event):
+            """Ctrl with a letter while a Russian or Ukrainian layout is on: Tk does not know the key by its Latin
+            letter, so neither these shortcuts nor copy and paste in a field would work. The key itself is the same."""
+            if event.keysym.isascii() and len(event.keysym) == 1 or event.state & 0x20000:  # Latin, or Alt is held
+                return
+            edit = {65: "<<SelectAll>>", 67: "<<Copy>>", 86: "<<Paste>>", 88: "<<Cut>>"}.get(event.keycode)
+            if edit and isinstance(event.widget, (tk.Entry, tk.Text)):
+                event.widget.event_generate(edit)
+            elif isinstance(event.widget, tk.Misc) and event.widget.winfo_toplevel() is self.root:
+                if event.keycode == 65:
+                    select_all(event)
+                elif event.keycode == 70:
+                    self.focus_search()
+
+        self.other_layout = other_layout
+        self.root.bind_all("<Control-KeyPress>", other_layout, add="+")
 
     def dialog_open(self):
         return any(isinstance(w, tk.Toplevel) and w.winfo_viewable() for w in self.root.winfo_children())
@@ -344,10 +396,10 @@ class App:
             target = target.master
         return False
 
-    def wrap(self, label, offset):
-        """Wraps a label to the content column width minus offset."""
-        self.wraps.append((label, offset))
-        label.configure(wraplength=max(self.px(200), self.content_width - offset))
+    def wrap(self, label, offset, least=200):
+        """Wraps a label to the content column width minus offset, but not narrower than least."""
+        self.wraps.append((label, offset, self.px(least)))
+        label.configure(wraplength=max(self.px(least), self.content_width - offset))
 
     def notify(self, text, color, icon):
         """A notification at the right edge of the content column."""
@@ -475,8 +527,12 @@ class App:
         self.search_hint.bind("<Button-1>", lambda e: entry.focus_set())
         self.search_var.trace_add("write", lambda *args: self.search_changed())
         entry.bind("<Escape>", lambda e: self.search_var.set(""))
-        self.root.bind("<Control-f>", lambda e: (entry.focus_set(), entry.select_range(0, "end")))
-        self.root.bind("<Control-F>", lambda e: (entry.focus_set(), entry.select_range(0, "end")))
+        self.root.bind("<Control-f>", lambda e: self.focus_search())
+        self.root.bind("<Control-F>", lambda e: self.focus_search())
+
+    def focus_search(self):
+        self.search_entry.focus_set()
+        self.search_entry.select_range(0, "end")
 
     def search_changed(self):
         query = self.search_var.get()
@@ -673,7 +729,9 @@ class App:
         parts[-1].pack(side="left", padx=(px(4), px(10)))
 
         def popup(event):
-            menu = build_menu()
+            if self.open_menu:  # the one opened before
+                self.open_menu.destroy()
+            menu = self.open_menu = build_menu()
             menu.tk_popup(card.winfo_rootx(), card.winfo_rooty() + card.winfo_height() + px(4))
 
         def border(color):
@@ -757,9 +815,9 @@ class App:
         self.canvas.coords(self.list_window, left, self.slide_offset)
         self.canvas.itemconfigure(self.list_window, width=self.content_width)
         self.update_scrollregion()
-        for label, offset in self.wraps:
+        for label, offset, least in self.wraps:
             try:
-                label.configure(wraplength=max(self.px(200), self.content_width - offset))
+                label.configure(wraplength=max(least, self.content_width - offset))
             except tk.TclError:
                 pass
         self.footer_inner.pack_configure(padx=(left, width - right))
@@ -813,6 +871,20 @@ class App:
                                       font=self.fonts["nav_active" if active else "nav"])
         self.update_nav_counts()
 
+    def installed_count(self):
+        """How many programs are installed, None when not known yet: by the list or by a scan made after it."""
+        fresh = self.fresh_counts.get("programs")
+        if fresh is not None or self.programs is None:
+            return fresh
+        return len(self.programs)
+
+    def startup_counts(self):
+        """(how many programs start at sign-in, of how many entries), (None, None) when not known yet."""
+        fresh = self.fresh_counts.get("startup")
+        if fresh or self.startup is None:
+            return fresh or (None, None)
+        return sum(e.enabled for e in self.startup), len(self.startup)
+
     def update_nav_counts(self):
         # The memory limiter shows the number of programs it keeps within limits instead of a counter
         active = [r for r in self.limiter.snapshot()["config"]["rules"] if r["enabled"]] if self.limiter.active() else []
@@ -824,11 +896,11 @@ class App:
         color = ("#FCA5A5" if light else C["bad"]) if found["problem"] else ("#F0B783" if light else C["warn"])
         self.nav["diagnostics"]["count"].configure(text=str(attention) if attention else "", fg=color)
         # Programs: how many are installed, once the list has been read
-        self.nav["programs"]["count"].configure(text=str(len(self.programs)) if self.programs else "",
+        self.nav["programs"]["count"].configure(text=str(self.installed_count() or "") if self.programs else "",
                                                 fg=C["side_dim"])
         # Startup: how many programs start at sign-in, of all the entries
         self.nav["startup"]["count"].configure(
-            text=f"{sum(e.enabled for e in self.startup)}/{len(self.startup)}" if self.startup else "", fg=C["side_dim"])
+            text="{}/{}".format(*self.startup_counts()) if self.startup else "", fg=C["side_dim"])
         if not self.scan:
             for page, widgets in self.nav.items():
                 if page not in ("memory", "diagnostics", "programs", "startup"):
@@ -879,6 +951,9 @@ class App:
     def show_page(self, page, animate=True, keep_scroll=False):
         """keep_scroll: the same page built again (a list read again) stays where it was scrolled to."""
         top = self.canvas.canvasy(0) if keep_scroll and page == self.page else 0
+        self.animator.cancel("scroll")  # a scroll still running would go on in the new page
+        if page != self.page and not self.busy:
+            self.message = None  # it was about what was done on the other page
         self.page = page
         if page == "search":
             name, desc = self.t("search_title"), self.t("search_desc", query=self.search_query)
@@ -1052,9 +1127,7 @@ class App:
             diag = ("glance_diag", attention, None,
                     C["bad"] if found["problem"] else C["warn"] if attention else C["ok"], ICONS["diagnostics"],
                     "diagnostics")
-        programs = len(self.programs) if self.programs is not None else self.scan.get("programs")
-        on, total = ((sum(e.enabled for e in self.startup), len(self.startup)) if self.startup is not None
-                     else self.scan.get("startup", (None, None)))
+        programs, (on, total) = self.installed_count(), self.startup_counts()
         self.build_tiles([diag,
                           ("glance_programs", programs, None, CATEGORY_COLORS["programs"], ICONS["programs"],
                            "programs"),
@@ -1316,9 +1389,6 @@ class App:
             values[name] = value
         return self.text("diag_lines", key).format(**values)
 
-    def format_day(self, day):
-        return f"{day.day} {day:%b %Y}" if self.lang == "en" else f"{day:%d.%m.%Y}"
-
     def build_finding_card(self, finding):
         px = self.px
         color = severity_color(finding.severity)
@@ -1377,7 +1447,7 @@ class App:
             line = tk.Label(body, text=self.diag_text(finding.line, finding.params), font=self.fonts["small"],
                             fg=C["muted"], bg=card.fill, anchor="w", justify="left")
             line.grid(row=top + 1, column=2, sticky="ew")
-            self.wrap(line, offset)
+            self.wrap(line, offset, least=80)  # next to a long name in a narrow window
             widgets = {"card": card}
             self.details_toggle(body, widgets, ("d", finding.check),
                                 lambda holder, f=finding: self.build_finding_details(holder, f, compact=True),
@@ -1574,6 +1644,7 @@ class App:
 
     def load_programs(self, force=False):
         """Reads the installed programs and their own icons in the background, then shows them."""
+        self.programs_again |= force and self.programs_loading
         if self.programs_loading or (self.programs is not None and not force) or force and self.busy:
             return
         self.programs_loading = True
@@ -1602,11 +1673,17 @@ class App:
 
         def done(result):
             self.programs_loading = False
+            if self.programs is None:
+                self.programs_again = False  # the first list: there was nothing to change yet
+            elif self.programs_again and not self.busy:
+                self.read_again()  # this list is already out of date
+                return
             if isinstance(result, Exception):
                 self.programs = self.programs or []
                 self.show_errors([str(result)])
             else:
                 self.programs, icons, self.programs_gone, locations = result
+                self.fresh_counts.pop("programs", None)
                 self.program_selected &= {program.key for program in self.programs}
                 self.program_locations = {key: place for key, place in locations.items() if place}
                 self.program_icons = {}
@@ -1617,14 +1694,36 @@ class App:
                         pass  # an icon Tk cannot read gets the generic one
             self.update_nav_counts()
             if self.page == "programs" and self.program_source == "desktop":
-                self.show_page("programs", animate=False, keep_scroll=True)
+                self.show_programs_again()
 
         self.run_job(work, done)
+
+    def read_again(self):
+        """Reads the lists once more that changed while they were being read (a second program was removed)."""
+        if self.programs_again and not self.programs_loading:
+            self.programs_again = False
+            self.load_programs(force=True)
+        if self.store_again and not self.store_loading:
+            self.store_again = False
+            self.load_store_apps(force=True)
+
+    def show_programs_again(self):
+        """Builds the Programs page for a list just read; someone typing in its search field goes on typing."""
+        entry, place = self.program_entry, None
+        try:
+            if entry is not None and self.root.focus_get() is entry:
+                place = entry.index("insert")
+        except (KeyError, tk.TclError):  # the focus is in a menu, or the page has no field now
+            pass
+        self.show_page("programs", animate=False, keep_scroll=True)
+        if place is not None and self.program_entry is not None:
+            self.program_entry.focus_set()
+            self.program_entry.icursor(place)
 
     def build_programs_page(self):
         px = self.px
         store = self.program_source == "store"
-        self.program_rows, self.program_boxes = [], {}
+        self.program_rows, self.program_boxes, self.program_entry = [], {}, None
         items = self.store_apps if store else self.programs
         # Programs or Microsoft Store apps, then search, order and how many there are
         card = Card(self.list_frame, self.scale, radius=14, pad=6)
@@ -1655,6 +1754,7 @@ class App:
                          insertbackground=C["text"], highlightthickness=0)
         entry.pack(side="left", fill="x", expand=True, ipady=px(5), padx=(px(8), px(10)))
         self.focus_border(box, entry)
+        self.program_entry = entry
         query.trace_add("write", lambda *args: self.filter_programs(query.get()))
         order = Segmented(top, [("name", self.t("prog_sort_name")), ("size", self.t("prog_sort_size")),
                                 ("date", self.t("prog_sort_date"))], self.program_sort, self.fonts["small_bold"],
@@ -1872,6 +1972,7 @@ class App:
 
     def load_store_apps(self, force=False):
         """Reads this account's Microsoft Store apps and their logos in the background, then shows them."""
+        self.store_again |= force and self.store_loading
         if self.store_loading or (self.store_apps is not None and not force) or force and self.busy:
             return
         self.store_loading = True
@@ -1888,6 +1989,11 @@ class App:
 
         def done(result):
             self.store_loading = False
+            if self.store_apps is None:
+                self.store_again = False
+            elif self.store_again and not self.busy:
+                self.read_again()
+                return
             if isinstance(result, Exception):
                 self.store_apps = self.store_apps or []
                 self.show_errors([str(result)])
@@ -1904,7 +2010,7 @@ class App:
                     except tk.TclError:
                         pass  # a logo Tk cannot read gets the generic icon
             if self.page == "programs" and self.program_source == "store":
-                self.show_page("programs", animate=False, keep_scroll=True)
+                self.show_programs_again()
 
         self.run_job(work, done)
 
@@ -2044,7 +2150,8 @@ class App:
                 self.show_errors(errors)
             self.load_store_apps(force=True)
 
-        self.run_action("store_batch_working", work, done)
+        if not self.run_action("store_batch_working", work, done):
+            win.destroy()
 
     def format_day(self, day):
         """A date without the time, as format_date writes it."""
@@ -2360,7 +2467,8 @@ class App:
                 self.show_errors(errors)
             self.load_programs(force=True)
 
-        self.run_action("prog_batch_working", work, done)
+        if not self.run_action("prog_batch_working", work, done):
+            win.destroy()
 
     def show_batch_leftovers(self, groups, icons=None):
         """What several uninstalled programs left, in one list under each program's name, every item ticked."""
@@ -2511,6 +2619,7 @@ class App:
                 self.show_errors([str(result)])
             else:
                 self.startup, icons = result
+                self.fresh_counts.pop("startup", None)
                 self.startup_icons = {}
                 for key, data in icons.items():
                     try:
@@ -2669,6 +2778,7 @@ class App:
             self.notify(self.t("startup_failed", name=entry.title, error=exc.strerror or exc), C["bad"],
                         ICONS["warning"])
             return
+        self.fresh_counts.pop("startup", None)
         self.notify(self.t("startup_on" if on else "startup_off", name=entry.title), C["ok"] if on else C["accent"],
                     ICONS["check"])
         self.paint_startup_card(entry, card)
@@ -2685,6 +2795,7 @@ class App:
                         C["bad"], ICONS["warning"])
             return
         self.startup = [e for e in self.startup or [] if e.key != entry.key]
+        self.fresh_counts.pop("startup", None)
         self.notify(self.t("startup_removed", name=entry.title), C["ok"], ICONS["check"])
         self.update_nav_counts()
         self.show_page("startup", animate=False, keep_scroll=True)
@@ -2846,7 +2957,7 @@ class App:
 
         def go():
             win.destroy()
-            self.restore_snapshot(data, date)
+            self.restore_snapshot(data)
 
         GradientButton(content, self.t("snap_confirm_ok"), go, self.fonts["button"], self.scale, self.animator,
                        pad=(18, 8)).pack(side="right")
@@ -2854,8 +2965,9 @@ class App:
                        primary=False, pad=(18, 8)).pack(side="right", padx=(0, self.px(10)))
         self.present(win)
 
-    def restore_snapshot(self, data, date):
+    def restore_snapshot(self, data):
         statuses, failed = self.status_map(), self.t("snap_failed")
+        explorer_failed = self.t("explorer_restart_failed")
 
         def work():
             ctx = engine.Context()
@@ -2868,8 +2980,16 @@ class App:
             engine.notify_shell()
             scan = collect_scan()
             # Backups of reverted tweaks no longer describe their original state
-            engine.forget_backups({i for i, (status, _) in scan["checks"].items() if status in REVERTIBLE})
-            return errors, scan
+            try:
+                engine.forget_backups({i for i, (status, _) in scan["checks"].items() if status in REVERTIBLE})
+            except OSError as exc:
+                errors.append(str(exc))
+            # The tweaks the snapshot turned on or off need what they need after Apply and Revert too
+            effects, failure = settle_effects({t.effect for t in tweaks.TWEAKS if t.effect and t.id in statuses
+                                               and scan["checks"][t.id][0] != statuses[t.id]})
+            if failure:
+                errors.append(f"{explorer_failed} {failure}")
+            return errors, effects, scan
 
         def done(result):
             self.selected.clear()
@@ -2879,14 +2999,16 @@ class App:
                 self.notify(self.t("errors_title"), C["warn"], ICONS["warning"])
                 self.show_errors([str(result)])
                 return
-            errors, self.scan = result
-            self.message = ("snap_restored", {"date": date})
+            errors, effects, scan = result
+            self.take_scan(scan)
+            self.message = ("snap_restored", {"date": lambda: self.format_date(data.get("created")),
+                                              "after": lambda: self.effects_text(effects)})
             self.refresh_view()
             if errors:
                 self.notify(self.t("errors_title"), C["warn"], ICONS["warning"])
                 self.show_errors(errors)
             else:
-                self.notify(self.t("snap_restored", date=date), C["ok"], ICONS["check"])
+                self.notify(self.message_text(), C["ok"], ICONS["check"])
 
         self.run_action("snap_working", work, done)
 
@@ -2907,6 +3029,7 @@ class App:
 
     def delete_snapshot(self, path):
         if self.busy:
+            self.notify(self.t("update_busy"), C["warn"], ICONS["warning"])
             return
         try:
             os.remove(path)
@@ -3234,19 +3357,17 @@ class App:
 
     def rebuild_memory(self, focus=None):
         """Rebuilds the page after a program is added or removed, keeping the scroll position."""
-        top = self.canvas.yview()[0]
+        top = self.canvas.canvasy(0)  # in pixels: the page may get longer or shorter
         self.show_page("memory", animate=False)
 
         def restore():
             card = self.mem.get("rules", {}).get(focus, {}).get("card")
-            total = self.list_frame.winfo_height()
-            if card and total > 0:  # the new card is scrolled into view and highlighted
-                view = self.canvas.winfo_height()
-                bottom = (card.winfo_y() + card.winfo_height() + self.px(8) - view) / total
-                self.canvas.yview_moveto(max(top, bottom, 0.0))
+            if card:  # the new card is scrolled into view and highlighted
+                bottom = card.winfo_y() + card.winfo_height() + self.px(8) - self.canvas.winfo_height()
+                self.scroll_to(max(top, bottom, 0))
                 self.animator.color(("flash", focus), card.set_border, C["accent"], C["border"], 1.2, delay=0.2)
             else:
-                self.canvas.yview_moveto(top)
+                self.scroll_to(top)
 
         self.root.after(60, restore)
 
@@ -3572,7 +3693,10 @@ class App:
 
         note = tk.Frame(inner, bg=bg)
         note.pack(fill="x", padx=indent, pady=(px(12), 0))
-        saved = tweak.id in engine.load_backup()
+        try:
+            saved = tweak.id in engine.load_backup()
+        except OSError:  # another program holds the file right now
+            saved = False
         tk.Label(note, text=ICONS["info"], font=self.fonts["icon_small"], fg=C["accent"], bg=bg, width=2).pack(
             side="left", anchor="n")
         backup = tk.Label(note, text=self.t("backup_saved" if saved else "backup_none"), font=self.fonts["small"],
@@ -3663,12 +3787,20 @@ class App:
             self.paint_card(self.tweak_by_id[tweak_id])
         self.update_footer()
 
+    def message_text(self):
+        """The footer's message in the language of the window. A part of it given as a function is read now: the
+        language may have changed since."""
+        key, kw = self.message
+        return self.t(key, **{name: value() if callable(value) else value for name, value in kw.items()})
+
+    def effects_text(self, effects):
+        return "".join(self.t(key) for key in effect_keys(effects))
+
     def update_footer(self):
         programs = self.page == "programs"
         chosen = self.chosen_programs() if programs else []
         if self.message:
-            key, kw = self.message
-            text = self.t(key, **kw)
+            text = self.message_text()
         elif chosen:
             size = sum(program.size for program in chosen)
             text = self.t("prog_selected", n=len(chosen)) + (f"  ·  {self.size_text(size)}" if size else "")
@@ -3811,7 +3943,7 @@ class App:
             self.scan = {"services": {}, "checks": {}, "ctx": None}
             self.show_errors([str(result)])
         else:
-            self.scan = result
+            self.take_scan(result)
             # The original snapshot is kept forever, so it is taken only when everything can be read: with
             # administrator rights and the scheduled task list. Snapshots taken before that do not replace it
             has_initial = any(data.get("kind") == "initial" for _, data in self.snapshots)
@@ -3819,6 +3951,10 @@ class App:
                 self.take_initial_snapshot()
         self.selected = {i for i in self.selected if self.selectable(self.tweak_by_id[i])}
         self.refresh_view()
+
+    def take_scan(self, scan):
+        self.scan = scan
+        self.fresh_counts = {key: scan[key] for key in ("programs", "startup") if scan.get(key) is not None}
 
     def take_initial_snapshot(self):
         """The very first snapshot: how things were before SimpleTool. Taken in the background after the first scan."""
@@ -3835,7 +3971,8 @@ class App:
 
     def apply_selected(self, ids=None):
         """Applies the ticked tweaks, or the tweaks of ids (a tweak set) without changing the ticks."""
-        ids = self.selected if ids is None else ids
+        ticked = ids is None
+        ids = self.selected if ticked else ids
         chosen = [t for t in tweaks.TWEAKS if t.id in ids and self.card_state(t) != "applied"]
         if not chosen:
             self.message = ("nothing_to_apply", {})
@@ -3844,6 +3981,8 @@ class App:
 
         def apply():
             lang, ctx = self.lang, self.scan["ctx"]
+            if ticked and not self.busy:  # busy: nothing starts, so the ticks stay
+                self.selected.clear()
             self.start_work(chosen, lambda t: engine.apply(t, lang, ctx), "working_apply", "done_apply",
                             "before_apply")
 
@@ -3859,13 +3998,13 @@ class App:
         def recent():
             try:
                 return engine.recent_restore_point()
-            except RuntimeError:
+            except (RuntimeError, OSError):  # OSError: PowerShell itself is blocked or missing
                 return None  # cannot tell: the dialog offers to create one
 
         def done(point):
             self.message = None
             self.update_footer()
-            if point:
+            if isinstance(point, datetime.datetime):  # and not an error on the way to it
                 proceed()
             else:
                 self.show_restore_point_dialog(proceed, kind=kind)
@@ -3879,11 +4018,16 @@ class App:
             self.update_footer()
             return
         ctx = self.scan["ctx"]
+        if not self.busy:
+            self.selected.clear()
         self.start_work(chosen, lambda t: engine.revert(t, ctx), "working_revert", "done_revert", "before_revert")
 
     def run_action(self, working_key, work, on_done, acting=True):
         """A long action in the background: the window is busy, the footer shows a spinner. While it is acting
-        (changing the system) SimpleTool cannot be closed."""
+        (changing the system) SimpleTool cannot be closed. False: another action is still running, nothing starts."""
+        if self.busy:
+            self.notify(self.t("update_busy"), C["warn"], ICONS["warning"])
+            return False
         self.busy, self.acting = True, acting
         self.message = (working_key, {})
         for tweak_id in self.cards:
@@ -3893,8 +4037,11 @@ class App:
         def done(result):
             self.busy = self.acting = False
             on_done(result)
+            if not self.busy:
+                self.read_again()
 
         self.run_job(work, done)
+        return True
 
     def start_work(self, chosen, action, working_key, done_key, snapshot_kind):
         """Takes a "before" snapshot, applies or reverts tweaks in the background, then scans the system again."""
@@ -3909,26 +4056,22 @@ class App:
             except OSError as exc:
                 errors.append(f"{failed} {exc}")
             for tweak in chosen:
-                tweak_errors = action(tweak)
+                try:
+                    tweak_errors = action(tweak)
+                except OSError as exc:  # the saved originals cannot be read or written: the other tweaks still go on
+                    tweak_errors = [str(exc)]
                 if tweak_errors:
                     broken.add(tweak.id)
                 errors += [f"{names[tweak.id]}: {error}" for error in tweak_errors]
             engine.notify_shell()
             # What the changes still need before they show; a tweak that failed does not count
-            effects = {t.effect for t in chosen if t.effect and t.id not in broken}
-            if "explorer" in effects:
-                try:
-                    restarted = engine.restart_explorer()
-                except OSError as exc:
-                    errors.append(f"{explorer_failed} {exc}")
-                    restarted = False
-                if not restarted:
-                    effects.discard("explorer")
-                    effects.add("signout")
-            return errors, effects, collect_scan()
+            effects, failure = settle_effects({t.effect for t in chosen if t.effect and t.id not in broken})
+            if failure:
+                errors.append(f"{explorer_failed} {failure}")
+            return errors, effects, len(chosen) - len(broken), collect_scan()
 
         def done(result):
-            self.selected.clear()
+            self.selected -= {t.id for t in chosen}  # the ticks of the pages stay when a tweak set was applied
             self.snapshots = engine.list_snapshots()
             if isinstance(result, Exception):
                 # The work stopped halfway: what was changed is unknown, so the system is read again
@@ -3936,16 +4079,15 @@ class App:
                 self.notify(self.t("errors_title"), C["warn"], ICONS["warning"])
                 self.show_errors([str(result)])
                 return
-            errors, effects, self.scan = result
-            after = "".join(self.t(key) for key in effect_keys(effects))
-            self.message = (done_key, {"n": len(chosen), "after": after})
+            errors, effects, n, scan = result
+            self.take_scan(scan)
+            self.message = (done_key, {"n": n, "after": lambda: self.effects_text(effects)})
             self.refresh_view()
-            text = self.t(done_key, n=len(chosen), after=after)
             if errors:
                 self.notify(self.t("errors_title"), C["warn"], ICONS["warning"])
                 self.show_errors(errors)
             else:
-                self.notify(text, C["ok"], ICONS["check"])
+                self.notify(self.message_text(), C["ok"], ICONS["check"])
 
         self.run_action(working_key, work, done)
 
@@ -4003,7 +4145,8 @@ class App:
         # The window is closed: cancel the queue polling, otherwise Tk calls it after the window is gone
         if event.widget is self.root:
             self.animator.stop()
-            for job in [getattr(self, "poll_job", None), getattr(self, "memory_job", None)] + self.start_jobs:
+            for job in [getattr(self, "poll_job", None), getattr(self, "memory_job", None),
+                        getattr(self, "update_job", None)] + self.start_jobs:
                 if job:
                     self.root.after_cancel(job)
             # The limiter removes its hard caps, the icon leaves the tray
@@ -4063,10 +4206,18 @@ class App:
         self.root.after(int(duration * 1000) + 250, show)
 
     def present(self, win):
+        """Shows a dialog over the window, whole and on the same screen, and gives it the input. A dialog that was
+        open already gets the input back when this one closes: without that the window under it would take clicks."""
         win.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 3
-        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        previous = self.root.grab_current()  # after a dialog closed just now has given its own back
+        left, top, right, bottom = theme.work_area(self.root)
+        width, height = win.winfo_reqwidth(), win.winfo_reqheight() + self.px(40)  # with the title bar
+        if self.root.state() == "iconic":  # a minimized window has no place of its own
+            x, y = (left + right - width) // 2, (top + bottom - height) // 3
+        else:
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2
+            y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 3
+        win.geometry(f"+{max(left, min(x, right - width))}+{max(top, min(y, bottom - height))}")
         theme.style_title_bar(win)
         theme.set_window_icon(win, ICON_PATH)
         win.bind("<Escape>", lambda e: win.destroy())
@@ -4074,6 +4225,14 @@ class App:
         win.deiconify()
         win.grab_set()
         win.focus_set()
+
+        def give_back():
+            if previous.winfo_exists() and not self.root.grab_current():
+                previous.grab_set()
+                previous.focus_set()
+
+        if isinstance(previous, tk.Toplevel):
+            win.bind("<Destroy>", lambda e: self.root.after_idle(give_back) if e.widget is win else None, add="+")
 
     def restart_as_admin(self, error_label=None):
         if self.acting:
@@ -4120,17 +4279,30 @@ class App:
         notes = notes or whatsnew.since(None, VERSION)
         win, content = self.dialog(self.t("whatsnew_link"), ICONS["help"], C["accent"],
                                    self.t("whatsnew_title", version=VERSION), self.t("whatsnew_intro"))
-        for version, texts in notes:
-            if len(notes) > 1:
-                tk.Label(content, text=version, font=self.fonts["small_bold"], fg=C["muted"], bg=C["surface"],
-                         anchor="w").pack(fill="x", pady=(px(6), px(2)))
-            for line in texts.get(self.lang, texts["en"]):
-                row = tk.Frame(content, bg=C["surface"])
-                row.pack(fill="x", pady=(0, px(6)))
-                tk.Label(row, text="•", font=self.fonts["body"], fg=C["accent"], bg=C["surface"]).pack(
-                    side="left", anchor="n", padx=(0, px(8)))
-                tk.Label(row, text=line, font=self.fonts["body"], fg=C["text"], bg=C["surface"], anchor="w",
-                         justify="left", wraplength=px(440)).pack(side="left", fill="x")
+
+        def fill(parent, indent=0):
+            bg = parent.cget("bg")
+            for version, texts in notes:
+                if len(notes) > 1:
+                    tk.Label(parent, text=version, font=self.fonts["small_bold"], fg=C["muted"], bg=bg,
+                             anchor="w").pack(fill="x", padx=indent, pady=(px(6), px(2)))
+                for line in texts.get(self.lang, texts["en"]):
+                    row = tk.Frame(parent, bg=bg)
+                    row.pack(fill="x", padx=indent, pady=(0, px(6)))
+                    tk.Label(row, text="•", font=self.fonts["body"], fg=C["accent"], bg=bg).pack(
+                        side="left", anchor="n", padx=(0, px(8)))
+                    tk.Label(row, text=line, font=self.fonts["body"], fg=C["text"], bg=bg, anchor="w",
+                             justify="left", wraplength=px(440)).pack(side="left", fill="x")
+
+        plain = tk.Frame(content, bg=C["surface"])
+        plain.pack(fill="x")
+        fill(plain)
+        plain.update_idletasks()
+        area = theme.work_area(self.root)
+        room = min(px(560), area[3] - area[1] - px(300))  # what the heading and the button leave of the screen
+        if plain.winfo_reqheight() > room:  # several versions were skipped
+            plain.destroy()
+            fill(self.scroll_area(win, content, room, True, width=490), indent=px(10))
         buttons = tk.Frame(content, bg=C["surface"])
         buttons.pack(fill="x", pady=(px(12), 0))
         page = f"https://github.com/danilablagorodniy37/SimpleTool/releases/tag/v{VERSION}"
@@ -4324,10 +4496,11 @@ class App:
 
     def check_updates(self):
         """Asks blagotech.uk for the newest version, when the user asks."""
+        self.notify(self.t("update_checking"), C["accent"], ICONS["refresh"])
+        self.update_asked = True  # the daily check may be on its way already: then its answer is shown
         if self.checking_updates:
             return
         self.checking_updates = True
-        self.notify(self.t("update_checking"), C["accent"], ICONS["refresh"])
 
         def work():
             try:
@@ -4337,19 +4510,26 @@ class App:
 
         def done(result):
             self.checking_updates = False
-            if isinstance(result, Exception):
-                self.show_update_failed(str(result))
-            elif result["newer"]:
-                self.set_available_update(result)
-                self.show_update(result)
-            else:
-                self.notify(self.t("update_latest", version=VERSION), C["ok"], ICONS["check"])
+            self.show_check_result(result)
 
         self.run_job(work, done)
 
+    def show_check_result(self, result):
+        """The answer to a check the user asked for."""
+        self.update_asked = False
+        if isinstance(result, Exception):
+            self.show_update_failed(str(result))
+        elif result["newer"]:
+            self.set_available_update(result)
+            self.show_update(result)
+        else:
+            self.notify(self.t("update_latest", version=VERSION), C["ok"], ICONS["check"])
+
     def daily_update_check(self):
-        """Once a day at start, quietly: a newer version shows as a dot on Help and a notification, nothing more.
-        A failed check is tried again at the next start."""
+        """Once a day, quietly: a newer version shows as a dot on Help and a notification, nothing more. Whether a day
+        has passed is looked at from time to time, as SimpleTool may stay in the tray for weeks; a failed check is
+        tried again then."""
+        self.update_job = self.root.after(UPDATE_LOOK_MS, self.daily_update_check)
         if not self.settings.get("auto_update_check", True) or self.checking_updates:
             return
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -4369,11 +4549,12 @@ class App:
 
         def done(result):
             self.checking_updates = False
-            if isinstance(result, Exception):
-                return
-            self.settings["update_checked"] = now.isoformat(timespec="seconds")
-            save_settings(self.settings)
-            if result["newer"]:
+            if not isinstance(result, Exception):
+                self.settings["update_checked"] = now.isoformat(timespec="seconds")
+                save_settings(self.settings)
+            if self.update_asked:
+                self.show_check_result(result)
+            elif not isinstance(result, Exception) and result["newer"]:
                 self.set_available_update(result)
                 self.notify(self.t("update_available_toast", version=result["version"]), C["ok"], ICONS["refresh"])
 

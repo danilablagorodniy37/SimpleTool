@@ -7,8 +7,10 @@ Nothing goes online either: the update check and opened addresses are replaced.
 import datetime
 import json
 import os
+import re
 import shutil
 import tempfile
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -28,6 +30,7 @@ import tweaks
 import uninstaller
 import updater
 import updates
+import whatsnew
 from tests.test_diagnostics import event, healthy
 from widgets import GradientButton
 
@@ -36,6 +39,23 @@ PROFILE = r"C:\Users\A"  # a made-up user profile for the tests, secret-scan: al
 
 def forbidden(*args, **kwargs):
     raise AssertionError("the UI test must never change the system")
+
+
+class Settings(unittest.TestCase):
+    def test_settings_that_cannot_be_read_are_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(engine, "data_dir", lambda: tmp):
+            path = os.path.join(tmp, "settings.json")
+            self.assertEqual(main.load_settings(), {})
+            main.save_settings({"lang": "uk"})
+            self.assertEqual(main.load_settings(), {"lang": "uk"})
+            with mock.patch.object(engine, "when_free", side_effect=PermissionError(13, "in use")):
+                self.assertEqual(main.load_settings(), {})
+            main.save_settings({"seen_version": "1"})
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"lang": "uk"}, "the language, theme and terms are still there")
+            self.assertEqual(main.load_settings(), {"lang": "uk"})
+            main.save_settings({"lang": "en"})
+            self.assertEqual(main.load_settings(), {"lang": "en"})
 
 
 class UiSmoke(unittest.TestCase):
@@ -573,6 +593,320 @@ class UiSmoke(unittest.TestCase):
             for name in theme.THEMES:
                 app.set_theme(name)
                 self.pump(root, 0.2)
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_changes_that_need_explorer(self):
+        with mock.patch.object(engine, "restart_explorer", return_value=True) as restart:
+            self.assertEqual(main.settle_effects({"restart"}), ({"restart"}, None))
+            restart.assert_not_called()
+            self.assertEqual(main.settle_effects({"explorer", "signout"}), ({"explorer", "signout"}, None))
+            restart.assert_called_once()
+        with mock.patch.object(engine, "restart_explorer", return_value=False):
+            self.assertEqual(main.settle_effects({"explorer"}), ({"signout"}, None))
+        with mock.patch.object(engine, "restart_explorer", side_effect=OSError("denied")):
+            self.assertEqual(main.settle_effects({"explorer", "restart"}), ({"signout", "restart"}, "denied"))
+
+    def test_restoring_a_snapshot_says_what_the_changes_need(self):
+        """Like Apply and Revert: Explorer is restarted for the tweaks that need it, and only when they changed."""
+        root, app, errors = self.open_app(admin=True)
+        try:
+            tweak = next(t for t in tweaks.TWEAKS if t.effect == "explorer" and t.id in app.scan["checks"])
+            before = app.scan["checks"][tweak.id][0]
+            after = "not_applied" if before == "applied" else "applied"
+            real = main.collect_scan
+
+            def scan(changed):
+                def collect(report=lambda step: None):
+                    found = real(report)
+                    found["checks"] = dict(app.scan["checks"])
+                    if changed:
+                        found["checks"][tweak.id] = (after, *found["checks"][tweak.id][1:])
+                    return found
+                return collect
+
+            for changed in (True, False):
+                with mock.patch.object(engine, "restore_snapshot", lambda tweaks, data, ctx: []), \
+                        mock.patch.object(engine, "take_snapshot", lambda *args: None), \
+                        mock.patch.object(engine, "notify_shell", lambda: None), \
+                        mock.patch.object(engine, "restart_explorer", return_value=True) as restart, \
+                        mock.patch.object(main, "collect_scan", scan(changed)):
+                    app.restore_snapshot({"tweaks": {}, "created": "2026-10-01T10:00:00"})
+                    self.wait(root, lambda: not app.busy, seconds=40)
+                self.assertEqual(restart.called, changed)
+                self.assertEqual(app.message[0], "snap_restored")
+                explorer = i18n.TEXTS["en"]["ui"]["after_explorer"]
+                self.assertEqual(app.message[1]["after"](), explorer if changed else "")
+                self.assertEqual(explorer in app.message_label.cget("text"), changed)
+                app.scan["checks"][tweak.id] = (before, *app.scan["checks"][tweak.id][1:])
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_one_tweak_that_cannot_save_its_original_does_not_stop_the_others(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            chosen, tried, shown = tweaks.TWEAKS[:2], [], []
+            app.show_errors = shown.extend
+
+            def action(tweak):
+                tried.append(tweak.id)
+                if len(tried) == 1:
+                    raise OSError("the file is in use")
+                return []
+
+            with mock.patch.object(engine, "take_snapshot", lambda *args: None), \
+                    mock.patch.object(engine, "notify_shell", lambda: None), \
+                    mock.patch.object(engine, "restart_explorer", return_value=True):
+                app.start_work(chosen, action, "working_apply", "done_apply", "before_apply")
+                self.wait(root, lambda: not app.busy, seconds=40)
+            self.assertEqual(tried, [t.id for t in chosen])
+            self.assertEqual(app.message[1]["n"], 1, "the one that failed does not count as applied")
+            self.assertEqual(len(shown), 1)
+            self.assertIn("the file is in use", shown[0])
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_an_error_in_the_restore_point_check_is_not_a_restore_point(self):
+        """PowerShell blocked by a policy: the gate stays closed, whatever goes wrong behind it."""
+        root, app, errors = self.open_app(admin=True)
+        try:
+            for problem in (PermissionError(13, "blocked"), RuntimeError("too slow"), ValueError("odd answer")):
+                with mock.patch.object(engine, "recent_restore_point", side_effect=problem):
+                    started, tweak = self.press_apply(root, app)
+                self.assertEqual(started, [], problem)
+                dialog, = self.dialogs(root)
+                self.assertEqual(dialog.title(), i18n.TEXTS["en"]["ui"]["rp_gate_title"])
+                dialog.destroy()
+                app.clear_selection()
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_a_dialog_under_another_one_gets_the_input_back(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.show_whats_new()
+            first, = self.dialogs(root)
+            app.show_errors(["one"])
+            second = next(w for w in self.dialogs(root) if w is not first)
+            self.assertIs(root.grab_current(), second)
+            second.destroy()
+            self.pump(root, 0.1)
+            self.assertIs(root.grab_current(), first, "otherwise the window under it takes clicks")
+            # A button that closes its dialog and opens another in the same click
+            app.show_errors(["two"])
+            second = next(w for w in self.dialogs(root) if w is not first)
+            second.destroy()
+            app.show_errors(["three"])
+            third = next(w for w in self.dialogs(root) if w is not first)
+            third.destroy()
+            self.pump(root, 0.1)
+            self.assertIs(root.grab_current(), first)
+            first.destroy()
+            self.pump(root, 0.1)
+            self.assertIsNone(root.grab_current())
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_one_action_at_a_time(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.busy = True
+            ran = []
+            self.assertFalse(app.run_action("working_apply", lambda: ran.append(1), lambda result: None))
+            app.start_batch_uninstall(self.programs[:1])
+            app.start_store_batch(self.store[:1])
+            self.assertEqual(self.dialogs(root), [], "a window without a close button must not stay")
+            self.assertEqual(ran, [])
+            # What was refused keeps its ticks
+            ticked = tweaks.TWEAKS[5].id
+            app.selected = {ticked}
+            with mock.patch.object(app, "ensure_restore_point", lambda proceed: proceed()), \
+                    mock.patch.object(app, "card_state", lambda tweak: "available"):
+                app.apply_selected()
+            with mock.patch.object(app, "card_state", lambda tweak: "applied"):
+                app.revert_selected()
+            self.assertEqual(app.selected, {ticked})
+            app.busy = False
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_dialogs_fit_the_screen(self):
+        """The notes of many skipped versions scroll; a window left of the main screen keeps its dialogs there."""
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.set_language("ru")
+            app.show_whats_new(whatsnew.since("0.5", main.VERSION))
+            dialog, = self.dialogs(root)
+            self.pump(root, 0.3)
+            left, top, right, bottom = theme.work_area(root)
+            self.assertGreaterEqual(dialog.winfo_rooty(), top)
+            self.assertLessEqual(dialog.winfo_rooty() + dialog.winfo_height(), bottom)
+            dialog.destroy()
+            with mock.patch.object(theme, "work_area", lambda window: (-1920, 0, 0, 1040)), \
+                    mock.patch.object(root, "winfo_rootx", lambda: -1500):
+                app.show_errors(["one"])
+            dialog, = self.dialogs(root)
+            x = int(re.search(r"\+(-?\d+)\+-?\d+$", dialog.geometry()).group(1))
+            self.assertTrue(-1920 <= x < 0, dialog.geometry())
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_shortcuts_with_a_russian_layout(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.show_page("privacy", animate=False)
+
+            def press(keycode, widget=root, keysym="??", state=4):
+                app.other_layout(mock.Mock(keysym=keysym, keycode=keycode, widget=widget, state=state))
+                self.pump(root, 0.05)
+
+            press(65, keysym="a")
+            self.assertEqual(app.selected, set(), "a Latin letter has its own binding")
+            press(65, state=4 | 0x20000)
+            self.assertEqual(app.selected, set(), "AltGr is not Ctrl")
+            press(65)
+            self.assertTrue(app.selected)
+            with mock.patch.object(app.search_entry, "focus_set") as focus:
+                press(70)
+            focus.assert_called_once()
+            entry = app.search_entry
+            entry.insert(0, "abc")
+            press(65, entry)
+            self.assertEqual(entry.selection_get(), "abc")
+            press(88, entry)
+            self.assertEqual(entry.get(), "")
+            press(86, entry)
+            self.assertEqual(entry.get(), "abc")
+            self.assertTrue(root.bind_all("<Control-KeyPress>"))
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_the_footer_message_belongs_to_its_page_and_language(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.show_page("privacy", animate=False)
+            app.message = ("done_apply", {"n": 3, "after": lambda: app.effects_text({"restart"})})
+            app.set_language("ru")
+            ru = i18n.TEXTS["ru"]["ui"]
+            self.assertEqual(app.message_label.cget("text"), ru["done_apply"].format(n=3, after=ru["after_restart"]))
+            app.show_page("memory", animate=False)
+            self.assertNotIn(ru["after_restart"], app.message_label.cget("text"))
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_a_tweak_set_leaves_the_ticks(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            chosen, ticked = tweaks.TWEAKS[0], tweaks.TWEAKS[5]
+            app.selected = {ticked.id}
+            with mock.patch.object(engine, "take_snapshot", lambda *args: None), \
+                    mock.patch.object(engine, "notify_shell", lambda: None), \
+                    mock.patch.object(engine, "restart_explorer", return_value=True), \
+                    mock.patch.object(app, "selectable", lambda tweak: True):
+                app.start_work([chosen], lambda tweak: [], "working_apply", "done_apply", "before_apply")
+                self.wait(root, lambda: not app.busy, seconds=40)
+            self.assertEqual(app.selected, {ticked.id})
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_a_list_that_changes_while_it_is_read_is_read_again(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.show_page("programs", animate=False)
+            self.wait(root, lambda: app.programs is not None and not app.programs_loading)
+            gate, reads = threading.Event(), []
+
+            def slow():
+                reads.append(len(self.programs))
+                found = list(self.programs)
+                gate.wait(10)
+                return found
+
+            with mock.patch.object(uninstaller, "installed_programs", slow):
+                app.load_programs(force=True)
+                self.wait(root, lambda: reads)
+                self.programs.pop()  # a second program is removed while the list is read
+                app.load_programs(force=True)
+                gate.set()
+                self.wait(root, lambda: not app.programs_loading and len(reads) == 2)
+            self.assertEqual(len(app.programs), 2)
+            # Someone typing in the search field goes on typing in the new page
+            app.program_entry.insert(0, "good")
+            app.program_entry.icursor(2)
+            with mock.patch.object(root, "focus_get", lambda: app.program_entry):
+                app.show_programs_again()
+            self.assertEqual((app.program_entry.get(), app.program_entry.index("insert")), ("good", 2))
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_the_overview_counts_follow_a_new_scan(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.show_page("programs", animate=False)
+            self.wait(root, lambda: app.programs is not None and not app.programs_loading)
+            self.assertEqual(app.installed_count(), 3)
+            self.programs.pop()
+            app.show_page("overview", animate=False)
+            app.rescan()
+            self.wait(root, lambda: not app.busy, seconds=40)
+            self.assertEqual(app.installed_count(), 2)
+            app.load_startup()
+            self.wait(root, lambda: app.startup is not None)
+            self.assertEqual(app.startup_counts(), (3, 4))
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_an_update_check_the_user_asks_for_is_always_answered(self):
+        ui = i18n.TEXTS["en"]["ui"]
+        root, app, errors = self.open_app(admin=True)
+        try:
+            gate, said = threading.Event(), []
+            app.notify = lambda text, *args: said.append(text)
+
+            def check(version):
+                gate.wait(10)
+                return {"newer": False, "version": version}
+
+            app.settings["auto_update_check"] = True
+            app.settings.pop("update_checked", None)
+            with mock.patch.object(updates, "check", check):
+                app.daily_update_check()
+                app.check_updates()  # while the daily check is on its way
+                gate.set()
+                self.wait(root, lambda: not app.checking_updates)
+            self.assertEqual(said, [ui["update_checking"], ui["update_latest"].format(version=main.VERSION)])
+            self.assertIn("update_checked", app.settings)
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
+    def test_details_opened_and_closed_quickly_keep_their_colors(self):
+        root, app, errors = self.open_app(admin=True)
+        try:
+            app.show_page("privacy", animate=False)
+            self.pump(root, 0.3)
+            tweak_id, widgets = next(iter(app.cards.items()))
+            app.toggle_details(("t", tweak_id), widgets)
+            self.pump(root, 1.0)
+            colors = [w.cget("fg") for w in self.widgets(widgets["inner"]) if isinstance(w, tk.Label)]
+            for _ in range(6):
+                app.toggle_details(("t", tweak_id), widgets)
+                self.pump(root, 0.06)
+            self.pump(root, 1.0)
+            self.assertEqual([w.cget("fg").lower() for w in self.widgets(widgets["inner"]) if isinstance(w, tk.Label)],
+                             [color.lower() for color in colors])
             self.assertEqual(errors, [])
         finally:
             root.destroy()

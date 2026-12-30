@@ -1,5 +1,4 @@
 """Texts in three languages: every key and placeholder is in place, otherwise switching language crashes."""
-import re
 import string
 import unittest
 
