@@ -4,6 +4,7 @@ user turned that off in the Help menu.
 blagotech.uk/api/simpletool answers with the newest stable release on GitHub (the same one the website's
 download button gives). Nothing about the PC is sent: the request carries only what every web request does.
 """
+import http.client
 import json
 import re
 import urllib.error
@@ -17,6 +18,7 @@ PAGES = {"en": "https://blagotech.uk/simpletool/", "ru": "https://blagotech.uk/r
 TRUSTED = ("https://github.com/danilablagorodniy37/SimpleTool/", "https://blagotech.uk/")
 TIMEOUT = 15
 MAX_ANSWER = 64 * 1024
+CHECKSUM = ".sha256"  # the release workflow publishes SimpleTool.exe.sha256 next to the exe
 
 
 class CheckFailed(Exception):
@@ -48,7 +50,7 @@ def read_latest(current):
         raise CheckFailed(f"blagotech.uk answered {exc.code}") from None
     except urllib.error.URLError as exc:
         raise CheckFailed(str(exc.reason)) from None
-    except (OSError, ValueError) as exc:  # timeouts, a connection closed halfway
+    except (http.client.HTTPException, OSError, ValueError) as exc:  # timeouts, a connection closed halfway
         raise CheckFailed(str(exc) or type(exc).__name__) from None
     if len(body) > MAX_ANSWER:
         raise CheckFailed("the answer is too long")
@@ -61,6 +63,20 @@ def read_latest(current):
     return data
 
 
+def published_checksum(url):
+    """The SHA-256 published next to the exe at url, or None. The website passes on GitHub's own digest, but when
+    GitHub limits the website's requests its answer has only the version, and without a checksum an update cannot
+    install itself."""
+    request = urllib.request.Request(url + CHECKSUM, headers={"User-Agent": "SimpleTool updater"})
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            text = response.read(200).decode("ascii", "replace")
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+        return None
+    match = re.match(r"([0-9a-fA-F]{64})\s", text)
+    return match.group(1) if match else None
+
+
 def check(current):
     """{"version", "newer", "url", "page", "sha256", "size"}: the newest version, whether it is newer than current,
     the exe to download, the release notes, and the exe's checksum and size (each None if unknown).
@@ -69,11 +85,11 @@ def check(current):
     latest = parse_version(data.get("version"))
     if latest is None:
         raise CheckFailed("the answer has no version number")
-    mine = parse_version(current) or (0,)
+    newer, url = latest > (parse_version(current) or (0,)), trusted(data.get("url"))
     sha256, size = data.get("sha256"), data.get("size")
     if not (isinstance(sha256, str) and re.fullmatch(r"[0-9a-fA-F]{64}", sha256)):
-        sha256 = None
+        sha256 = published_checksum(url) if newer and url else None
     if not (isinstance(size, int) and 0 < size < 1 << 31):
         size = None
-    return {"version": data["version"], "newer": latest > mine, "url": trusted(data.get("url")),
+    return {"version": data["version"], "newer": newer, "url": url,
             "page": trusted(data.get("page")), "sha256": sha256 and sha256.lower(), "size": size}

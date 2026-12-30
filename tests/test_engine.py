@@ -132,6 +132,42 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.list_snapshots(), [])
         self.assertEqual(engine.load_backup(), {})
 
+    def test_a_backup_another_program_holds_is_not_taken_for_an_empty_one(self):
+        """An antivirus reads backup.json for a moment: it is tried again, and never overwritten with an empty one."""
+        engine.apply(Tweak("held", "system", [Value(ROOT, "Held", 1)]), "en", self.ctx)
+        real, held = open, [2]
+
+        def busy(path, *args, **kwargs):
+            if path == engine.backup_path() and held[0]:
+                held[0] -= 1
+                raise PermissionError(13, "The process cannot access the file")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(engine, "open", busy, create=True), mock.patch.object(engine, "FILE_WAIT", 0):
+            self.assertIn("held", engine.load_backup())
+            held[0] = 1000
+            other = Tweak("other", "system", [Value(ROOT, "Other", 1)])
+            with self.assertRaises(PermissionError):
+                engine.apply(other, "en", self.ctx)
+        self.assertIsNone(engine.read_value(ROOT, "Other"), "nothing is changed that could not be reverted")
+        self.assertIn("held", engine.load_backup())
+
+    def test_writing_waits_for_a_file_another_program_holds(self):
+        path = os.path.join(self.sandbox.tmp, "x.json")
+        engine.write_json(path, {"a": 1})
+        real, held = os.replace, [2]
+
+        def replace(source, target):
+            if held[0]:
+                held[0] -= 1
+                raise PermissionError(5, "Access is denied")
+            real(source, target)
+
+        with mock.patch.object(engine.os, "replace", replace), mock.patch.object(engine, "FILE_WAIT", 0):
+            engine.write_json(path, {"a": 2})
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read().split(), ["{", '"a":', "2", "}"])
+
     def test_task_restore_is_symmetric(self):
         self.sandbox.tasks["a\\b"] = True
         Task("A\\B").restore(True)
@@ -246,6 +282,19 @@ class ParsingTests(unittest.TestCase):
                 mock.patch.object(engine, "powershell", powershell("CREATED")):
             self.assertEqual(engine.create_restore_point(), (True, "", False))
         self.assertNotIn("Enable-ComputerRestore", scripts[-1])
+
+    def test_a_restore_point_that_took_the_place_of_the_oldest_one_counts(self):
+        """The real script with made-up cmdlets. When the space for restore points is full, Windows deletes the oldest
+        one for the new one: there are as many as before, but the newest number has grown."""
+        fakes = ("$global:points = @({before}); "
+                 "function Get-ComputerRestorePoint {{ $global:points | ForEach-Object {{ [pscustomobject]@{{ SequenceNumber = $_ }} }} }}; "
+                 "function Checkpoint-Computer {{ [CmdletBinding()] param($Description, $RestorePointType) {body} }}; ")
+        for before, body, created in (("4, 5", "$global:points = @(5, 6)", True), ("", "$global:points = @(1)", True),
+                                      ("4, 5", "Write-Warning 'one a day'", False), ("", "", False)):
+            out = engine.powershell(fakes.format(before=before, body=body) + engine.RESTORE_POINT_SCRIPT).strip()
+            self.assertEqual(out == "CREATED", created, (before, body, out))
+            if "Warning" in body:
+                self.assertEqual(out, "NOT CREATED: one a day")
 
     def test_system_protection_state(self):
         volumes = ["\\\\?\\Volume{66f98281-2248-488e-ad69-405b08ad2867}\\:(C%3A)"]

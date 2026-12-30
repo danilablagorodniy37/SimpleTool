@@ -1,7 +1,8 @@
 """Tweak catalog. Registry values are checked against Microsoft's documentation and tested on Windows 10/11."""
 import os
-from winreg import REG_DWORD, REG_EXPAND_SZ, REG_SZ
+from winreg import REG_EXPAND_SZ, REG_SZ
 
+import engine
 import sysinfo
 from engine import OwnedKey, Service, Shortcut, Task, Tweak, Value
 from i18n import TEXTS, menu_label
@@ -103,8 +104,15 @@ def end_task_available():
 
 
 def steps_recorder_installed():
-    """Steps Recorder is deprecated since 2023 and on its way out of Windows; without psr.exe there is nothing to turn off."""
-    return os.path.exists(os.path.expandvars(r"%SystemRoot%\System32\psr.exe"))
+    """Steps Recorder is deprecated since 2023 and on its way out of Windows; without psr.exe there is nothing to turn
+    off. A PC where the tweak is applied keeps it after psr.exe goes with an update: it must stay possible to revert."""
+    if os.path.exists(os.path.expandvars(r"%SystemRoot%\System32\psr.exe")):
+        return True
+    try:
+        found = engine.read_value(POLICIES + r"\AppCompat", "DisableUAR")
+    except OSError:
+        return False
+    return found is not None and found[0] == 1
 
 
 # --- Privacy ---

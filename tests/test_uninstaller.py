@@ -1,10 +1,12 @@
 """Programs: names, what is never offered, the leftover search on a made-up profile, removing leftovers with backups,
 icons, and waiting for an uninstaller and the programs it starts."""
+import ctypes
 import datetime
 import json
 import os
 import shutil
 import struct
+import sys
 import tempfile
 import time
 import unittest
@@ -165,6 +167,23 @@ class Leftovers(unittest.TestCase):
         install = self.folder("ProgramFiles", "Good Tool")
         other = Program("other", "Good Tool Helper", location=install)  # wrongly shares the folder
         self.assertEqual(uninstaller.find_leftovers(Program("k", "Good Tool", location=install), [other]), [])
+
+    def test_the_folder_of_an_updated_program_is_kept(self):
+        """An update comes as a new entry of the same name and its old entry goes: the folder is the one the program
+        lives in now. Windows Installer entries often name no install folder, only an icon or an uninstaller."""
+        install = self.folder("ProgramFiles", "Good Tool", files=("goodtool.exe", "unins000.exe"))
+        exe, unins = os.path.join(install, "goodtool.exe"), os.path.join(install, "unins000.exe")
+        old = Program("old", "Good Tool 1.0", icon=(exe, 0))
+        for new in (Program("new", "Good Tool 2.0", icon=(exe, 0)),
+                    Program("new", "Good Tool 2.0", uninstall=f'"{unins}" /SILENT'),
+                    Program("new", "Good Tool 2.0", location=install),
+                    Program("new", "Good Tool 2.0", msi="{A1E4E9F3-35D6-4662-952B-17E01C79E35D}")):  # says nothing
+            self.assertEqual(uninstaller.find_leftovers(old, [new]), [], new.__dict__)
+        self.assertEqual([f["path"] for f in uninstaller.find_leftovers(old, [Program("x", "Other Tool")])], [install])
+        # The new version lives elsewhere: what the old one left in its own place is offered
+        moved = self.folder("LOCALAPPDATA", "Programs", "Good Tool", files=("goodtool.exe",))
+        new = Program("new", "Good Tool 2.0", icon=(os.path.join(moved, "goodtool.exe"), 0))
+        self.assertEqual([f["path"] for f in uninstaller.find_leftovers(old, [new])], [install])
 
     def test_an_entry_naming_a_whole_library_is_not_trusted(self):
         # The entry of a game names the folder of all the user's games as its install folder
@@ -354,6 +373,48 @@ class Uninstaller(unittest.TestCase):
         code = uninstaller.run_uninstaller(program)
         self.assertEqual(code, 3)
         self.assertGreater(time.monotonic() - start, 0.8, "the second program was waited for")
+
+    def test_does_not_wait_for_the_browser_it_opened(self):
+        # The page "why are you leaving?": the browser stays open long after the uninstaller has finished
+        program = Program("k", "Demo", uninstall='cmd.exe /c start "" /b ping -n 6 127.0.0.1 >nul & exit 0')
+        start = time.monotonic()
+        with mock.patch.object(uninstaller, "_default_browser", lambda: "ping.exe"):
+            self.assertEqual(uninstaller.run_uninstaller(program), 0)
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_what_is_only_opened_by_an_uninstaller(self):
+        chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        tool = Program("k", "Good Tool", location=r"C:\Program Files\Good Tool")
+        self.assertTrue(uninstaller._bystander(chrome, tool))
+        self.assertTrue(uninstaller._bystander(r"C:\Windows\explorer.exe", tool))
+        self.assertTrue(uninstaller._bystander(r"C:\x\rare.exe", tool, "rare.exe"), "the default browser")
+        for path in (r"C:\Temp\_iu14D2N.tmp", r"C:\Windows\System32\msiexec.exe", ""):
+            self.assertFalse(uninstaller._bystander(path, tool, "rare.exe"), path)
+        browser = Program("k", "Google Chrome", location=os.path.dirname(chrome))
+        self.assertFalse(uninstaller._bystander(chrome, browser), "the browser being removed is waited for")
+        self.assertIsInstance(uninstaller._default_browser(), str)
+        self.assertEqual(uninstaller._process_path(os.getpid()).lower(), sys.executable.lower())
+
+    def test_a_declined_consent_prompt_is_not_an_error(self):
+        class Shell32:
+            code = 1223
+
+            def ShellExecuteExW(self, info):
+                ctypes.set_last_error(self.code)
+                return 0
+
+        shell32 = Shell32()
+        with mock.patch.object(uninstaller.ctypes, "WinDLL", lambda *args, **kwargs: shell32):
+            self.assertIsNone(uninstaller._run_elevated(r'"C:\x\unins000.exe" /S'))
+            shell32.code = 2
+            with self.assertRaises(OSError):
+                uninstaller._run_elevated(r'"C:\x\unins000.exe" /S')
+
+    def test_a_file_out_of_reach_is_not_gone(self):
+        self.assertTrue(uninstaller._gone(r"C:\nowhere-at-all\unins000.exe"))
+        self.assertFalse(uninstaller._gone(sys.executable))
+        with mock.patch.object(uninstaller.os, "stat", side_effect=PermissionError(13, "Access is denied")):
+            self.assertFalse(uninstaller._gone(r"C:\Private\tool.exe"))
 
 
 if __name__ == "__main__":

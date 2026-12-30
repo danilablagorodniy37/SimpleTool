@@ -4,7 +4,8 @@ Only the portable exe updates itself; run from the source code, SimpleTool sends
 
 1. The file is downloaded from SimpleTool's own releases on GitHub, next to the running exe, as SimpleTool.exe.new.
 2. Its size and SHA-256 must match the release (blagotech.uk/api/simpletool passes on GitHub's digest of the
-   asset). Without a published SHA-256 nothing is installed: the user downloads by hand instead.
+   asset; without it, SimpleTool.exe.sha256 of the same release). Without a published SHA-256 nothing is installed:
+   the user downloads by hand instead.
 3. Windows cannot overwrite a running exe but can rename it: the running one becomes SimpleTool.exe.old, the new
    one takes its name. If anything fails on the way, the old one is put back.
 4. The caller starts the new exe and exits. The new one deletes SimpleTool.exe.old (cleanup()).
@@ -18,6 +19,7 @@ notice and start itself once more, properly.
 """
 import ctypes
 import hashlib
+import http.client
 import os
 import re
 import subprocess
@@ -73,7 +75,7 @@ def download(url, path, sha256, size=None, progress=lambda done, total: None):
     except UpdateFailed:
         _remove(path)
         raise
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         _remove(path)
         reason = getattr(exc, "reason", None) or exc
         raise UpdateFailed(f"the download failed: {reason}") from None
@@ -99,8 +101,12 @@ def replace(exe, new):
     try:
         os.replace(new, exe)
     except OSError as exc:
-        os.replace(old, exe)  # put the running version back
         _remove(new)
+        try:
+            os.replace(old, exe)  # put the running version back
+        except OSError:
+            raise UpdateFailed(f"the new SimpleTool.exe cannot be put in place, and the running one is now {old}: "
+                               f"{exc}") from None
         raise UpdateFailed(f"the new SimpleTool.exe cannot be put in place: {exc}") from None
 
 

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 import build
+import updates
 from tools import release_notes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,6 +41,7 @@ class Release(unittest.TestCase):
         with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
             workflow = f.read()
         self.assertIn("dist/SimpleTool.exe dist/THIRD-PARTY-NOTICES.txt", workflow)
+        self.assertIn("dist/SimpleTool.exe" + updates.CHECKSUM, workflow)
         self.assertNotIn("--prerelease", workflow)
         self.assertNotIn("--draft", workflow)
 

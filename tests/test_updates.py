@@ -1,4 +1,5 @@
 """Checking for updates: the version comparison and every way the website's answer can go wrong. No network."""
+import http.client
 import io
 import json
 import unittest
@@ -56,6 +57,29 @@ class Check(unittest.TestCase):
             info = updates.check("0.6.1")
         self.assertEqual((info["sha256"], info["size"]), (None, None))
 
+    def test_the_checksum_of_the_release_when_the_website_has_none(self):
+        """GitHub limits the website's requests now and then: its answer then names the version only."""
+        asked = []
+
+        def urlopen(request, timeout):
+            asked.append(request.full_url)
+            if request.full_url == updates.LATEST_URL:
+                return Answer(json.dumps({"ok": True, "version": "0.7", "url": EXE, "sha256": None}).encode())
+            if isinstance(checksum, Exception):
+                raise checksum
+            return Answer(checksum)
+
+        with mock.patch.object(updates.urllib.request, "urlopen", urlopen):
+            checksum = b"AB" * 32 + b"  SimpleTool.exe\r\n"
+            self.assertEqual(updates.check("0.6.1")["sha256"], "ab" * 32)
+            self.assertEqual(asked, [updates.LATEST_URL, EXE + ".sha256"])
+            for checksum in (b"<html>", b"", b"ab" * 40, urllib.error.HTTPError(EXE, 404, "Not Found", {}, None)):
+                info = updates.check("0.6.1")
+                self.assertEqual((info["newer"], info["sha256"]), (True, None))
+            asked.clear()
+            self.assertFalse(updates.check("0.7")["newer"])
+            self.assertEqual(asked, [updates.LATEST_URL], "nothing to install: nothing more is asked")
+
     def test_same_or_older_version(self):
         for latest in ("0.6.1", "0.6.1.0", "0.6"):
             with answering({"ok": True, "version": latest, "url": EXE}):
@@ -90,7 +114,8 @@ class Check(unittest.TestCase):
     def test_network_failures(self):
         for exc in (urllib.error.URLError("getaddrinfo failed"), TimeoutError("timed out"),
                     urllib.error.HTTPError(updates.LATEST_URL, 502, "Bad Gateway", {}, None),
-                    ConnectionResetError(10054, "reset")):
+                    ConnectionResetError(10054, "reset"), http.client.IncompleteRead(b"{"),
+                    http.client.BadStatusLine("<html>")):
             with self.subTest(exc=exc), failing(exc), self.assertRaises(updates.CheckFailed):
                 updates.check("0.6.1")
 

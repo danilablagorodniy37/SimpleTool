@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import subprocess
+import time
 import winreg
 from ctypes import wintypes
 
@@ -619,19 +620,33 @@ class Shortcut:
     def _paths(self):
         return [os.path.join(desktop_dir(), name + ".lnk") for name in self.names.values()]
 
+    def _ours(self, path):
+        """Whether the file is this shortcut and not one of the user's own that has the same name ("Restart"): a
+        shortcut holds the path of the program it starts, as text of one or two bytes a letter."""
+        try:
+            with open(path, "rb") as f:
+                data = f.read().lower()
+        except OSError:
+            return False
+        program = os.path.basename(self.target).lower()
+        return program.encode("ascii") in data or program.encode("utf-16-le") in data
+
     def available(self, ctx):
         return os.path.exists(self.target)
 
     def applied(self, ctx):
-        return any(os.path.exists(path) for path in self._paths())
+        return any(self._ours(path) for path in self._paths())
 
     def snapshot(self, ctx):
-        return [path for path in self._paths() if os.path.exists(path)]
+        return [path for path in self._paths() if self._ours(path)]
 
     def apply(self, lang):
         path = os.path.join(desktop_dir(), self.names[lang] + ".lnk")
-        if not os.path.exists(path):  # a shortcut of the user's own with the same name is not overwritten
-            create_shortcut(path, self.target, self.args, self.icon)
+        if self._ours(path):
+            return []
+        if os.path.exists(path):  # a shortcut of the user's own with the same name is not overwritten
+            raise OSError(f"{path}: another shortcut has this name")
+        create_shortcut(path, self.target, self.args, self.icon)
         return []
 
     def restore(self, existed):
@@ -639,7 +654,7 @@ class Shortcut:
             if path in existed:
                 if not os.path.exists(path):
                     create_shortcut(path, self.target, self.args, self.icon)
-            elif os.path.exists(path):
+            elif self._ours(path):
                 os.remove(path)
 
     def reset(self):
@@ -721,6 +736,21 @@ def backup_path():
     return os.path.join(data_dir(), "backup.json")
 
 
+# An antivirus or a backup program may hold a file for a moment right after it was written
+FILE_TRIES, FILE_WAIT = 5, 0.1
+
+
+def _when_free(action):
+    """action(), tried again for a moment while another program holds the file."""
+    for left in reversed(range(FILE_TRIES)):
+        try:
+            return action()
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(FILE_WAIT)
+
+
 def write_json(path, data):
     """Writes the file whole or not at all: a crash or a power cut leaves either the old or the new version."""
     tmp = path + ".tmp"
@@ -728,18 +758,23 @@ def write_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    _when_free(lambda: os.replace(tmp, path))
 
 
 def load_backup():
-    try:
+    """The original states of the applied tweaks. Raises OSError when the file is there but cannot be read now: taken
+    for an empty one it would be overwritten, and the originals lost."""
+    def read():
         with open(backup_path(), encoding="utf-8") as f:
-            backup = json.load(f)
+            return json.load(f)
+
+    try:
+        backup = _when_free(read)
         if isinstance(backup, dict):
             return backup
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
+    except ValueError:
         pass
     # A damaged backup is kept aside rather than overwritten by the next save: the originals in it may be recoverable
     try:
@@ -922,11 +957,15 @@ LAST_RESTORE_POINT_SCRIPT = (
     "if ($point) { [Management.ManagementDateTimeConverter]::ToDateTime($point.CreationTime).ToUniversalTime()"
     ".ToString('yyyy-MM-ddTHH:mm:ss') } else { 'NONE' }")
 
+# The newest point's number, not how many there are: with the space for restore points full, Windows deletes the
+# oldest one for the new one and their count stays the same
+NEWEST_POINT = ("[int64](@(Get-ComputerRestorePoint -ErrorAction SilentlyContinue) | "
+                "Measure-Object -Property SequenceNumber -Maximum).Maximum")
 RESTORE_POINT_SCRIPT = (
-    "$before = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count; "
+    f"$before = {NEWEST_POINT}; "
     "Checkpoint-Computer -Description 'SimpleTool' -RestorePointType MODIFY_SETTINGS "
     "-WarningVariable warn -WarningAction SilentlyContinue -ErrorAction Stop; "
-    "$after = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count; "
+    f"$after = {NEWEST_POINT}; "
     "if ($after -gt $before) { 'CREATED' } else { 'NOT CREATED: ' + ($warn -join ' ') }")
 
 # Without System Protection on the Windows drive, Windows creates no restore points at all

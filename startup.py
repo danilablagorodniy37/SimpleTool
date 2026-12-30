@@ -72,7 +72,7 @@ class Entry:
     def missing(self):
         """Whether the file the entry starts is gone: then it starts nothing and can be removed."""
         path = self.path
-        return bool(path) and os.path.isabs(path) and uninstaller._local(path) and not os.path.exists(path)
+        return bool(path) and os.path.isabs(path) and uninstaller._local(path) and uninstaller._gone(path)
 
     @property
     def changeable(self):

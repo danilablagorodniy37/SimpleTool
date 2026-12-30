@@ -7,6 +7,7 @@ import os
 import types
 import unittest
 import winreg
+from unittest import mock
 
 import engine
 import tweaks
@@ -166,10 +167,22 @@ class BackupSafety(unittest.TestCase):
         path = os.path.join(self.sandbox.tmp, tweak.ops[0].names["en"] + ".lnk")
         with open(path, "w", encoding="utf-8") as f:
             f.write("mine")
-        engine.apply(tweak, "en", self.sandbox.ctx)
+        self.assertEqual(engine.status(tweak, self.sandbox.ctx), "not_applied", "it is not SimpleTool's shortcut")
+        self.assertEqual(len(engine.apply(tweak, "en", self.sandbox.ctx)), 1, "says that the name is taken")
         engine.revert(tweak, self.sandbox.ctx)
+        engine.revert(tweak, self.sandbox.ctx)  # without a backup: back to the Windows defaults
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), "mine")
+
+    def test_steps_recorder_can_be_reverted_after_windows_removed_it(self):
+        tweak = self.tweaks["steps_recorder"]
+        tweak = engine.Tweak(tweak.id, tweak.category, tweak.ops, requires=tweaks.steps_recorder_installed)
+        with mock.patch.object(tweaks.os.path, "exists", lambda path: True):
+            self.assertEqual(engine.apply(tweak, "en", self.sandbox.ctx), [])
+        with mock.patch.object(tweaks.os.path, "exists", lambda path: False):
+            self.assertEqual(engine.status(tweak, self.sandbox.ctx), "applied")
+            self.assertEqual(engine.revert(tweak, self.sandbox.ctx), [])
+            self.assertEqual(engine.status(tweak, self.sandbox.ctx), "unavailable")
 
 
 class SandboxTripwire(unittest.TestCase):

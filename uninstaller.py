@@ -53,6 +53,10 @@ RUN_KEYS = [r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
 APP_PATHS = [r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
              r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths"]
 JOB_POLL = 0.5  # seconds between looks at whether the uninstaller and the programs it started are still running
+# What uninstallers open and leave open: a browser with a "sorry to see you go" page, the Explorer they restarted.
+# They are not part of the uninstall, and waiting for them would last until the user closes the browser
+BYSTANDERS = {"explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "vivaldi.exe",
+              "browser.exe", "iexplore.exe", "chromium.exe", "librewolf.exe", "waterfox.exe", "arc.exe"}
 
 
 # --- Names ---
@@ -103,7 +107,19 @@ class Program:
         if not self.removable or self.msi or not self.uninstall:
             return False
         path = command_program(self.uninstall)
-        return bool(path) and os.path.isabs(path) and _local(path) and not os.path.exists(path)
+        return bool(path) and os.path.isabs(path) and _local(path) and _gone(path)
+
+
+def _gone(path):
+    """Whether a file or folder is certainly not there. os.path.exists says "no" also about a file this account may
+    not look at, and a drive that is not ready: those are unknown, not gone."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def _local(path):
@@ -351,11 +367,58 @@ def icon_png(path, index=0, size=32):
 
 # --- Running the uninstaller ---
 
-class _JobAccounting(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
-    _fields_ = [("TotalUserTime", ctypes.c_longlong), ("TotalKernelTime", ctypes.c_longlong),
-                ("ThisPeriodTotalUserTime", ctypes.c_longlong), ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
-                ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
-                ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
+JOB_PROCESSES = 1024  # ids read at once: no uninstaller runs that many programs
+
+
+class _JobProcesses(ctypes.Structure):  # JOBOBJECT_BASIC_PROCESS_ID_LIST
+    _fields_ = [("NumberOfAssignedProcesses", wintypes.DWORD), ("NumberOfProcessIdsInList", wintypes.DWORD),
+                ("ProcessIdList", ctypes.c_size_t * JOB_PROCESSES)]
+
+
+def _job_pids(kernel32, job):
+    """The processes still running in a job object; [] when Windows does not say."""
+    info = _JobProcesses()
+    if not kernel32.QueryInformationJobObject(job, 3, ctypes.byref(info), ctypes.sizeof(info), None):
+        return []
+    return list(info.ProcessIdList[:info.NumberOfProcessIdsInList])
+
+
+def _process_path(pid):
+    """The exe of a running process, "" when it has gone or may not be asked."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(32768)
+        path = ctypes.create_unicode_buffer(size.value)
+        return path.value if kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)) else ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _default_browser():
+    """The name of the exe that opens web pages, "" when there is none."""
+    shlwapi = ctypes.windll.shlwapi
+    shlwapi.AssocQueryStringW.argtypes = [wintypes.DWORD, ctypes.c_int, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                          wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    size = wintypes.DWORD(1024)
+    path = ctypes.create_unicode_buffer(size.value)
+    if shlwapi.AssocQueryStringW(0, 2, "https", "open", path, ctypes.byref(size)) != 0:  # ASSOCSTR_EXECUTABLE
+        return ""
+    return os.path.basename(path.value).lower()
+
+
+def _bystander(path, program, browser=""):
+    """Whether a program the uninstaller started is only something it opened: a browser or Explorer, but not the
+    program being removed when that is a browser itself."""
+    name = os.path.basename(path).lower()
+    return bool(name) and (name in BYSTANDERS or name == browser) and not _inside(path, _own_folders(program))
 
 
 def uninstall_command(program):
@@ -371,7 +434,8 @@ def uninstall_command(program):
 def run_uninstaller(program):
     """Runs the program's uninstaller and waits until it and every program it started have finished: Inno Setup and
     NSIS uninstallers copy themselves to the temporary folder, start the copy and quit at once. They run in a job
-    object, which counts them. Returns the exit code of the uninstaller itself."""
+    object, which knows them all. A browser or Explorer the uninstaller left open is not waited for. Returns the exit
+    code of the uninstaller itself, None when the user did not let it start."""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -393,11 +457,8 @@ def run_uninstaller(program):
             kernel32.AssignProcessToJobObject(job, int(process._handle))
         ctypes.windll.ntdll.NtResumeProcess(wintypes.HANDLE(int(process._handle)))
         process.wait()
-        while job:
-            info = _JobAccounting()
-            if not kernel32.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None) \
-                    or info.ActiveProcesses == 0:
-                break
+        browser = _default_browser()
+        while job and any(not _bystander(_process_path(pid), program, browser) for pid in _job_pids(kernel32, job)):
             time.sleep(JOB_POLL)
         return process.returncode
     finally:
@@ -414,13 +475,17 @@ class _ShellExecuteInfo(ctypes.Structure):  # SHELLEXECUTEINFOW
 
 
 def _run_elevated(command):
-    """Starts an uninstaller that needs administrator rights through Windows' consent prompt and waits for it."""
+    """Starts an uninstaller that needs administrator rights through Windows' consent prompt and waits for it.
+    Returns its exit code, None when the user answered "No" to the prompt."""
     program = command_program(command)
     stripped = command.strip()
     rest = stripped[len(program) + 2:] if stripped.startswith('"') else stripped[len(program):]
     info = _ShellExecuteInfo(ctypes.sizeof(_ShellExecuteInfo), 0x40 | 0x100, None, "runas", program,
                              rest.strip() or None, None, 1)  # SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess:
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    if not shell32.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess:
+        if ctypes.get_last_error() == 1223:  # ERROR_CANCELLED
+            return None
         raise OSError("the uninstaller did not start")
     kernel32 = ctypes.windll.kernel32
     kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
@@ -549,11 +614,24 @@ def program_names(program, others=()):
     return {name for name in names if _usable(name) and not any(t.startswith(name) for t in taken if t)}
 
 
+def _own_folders(program):
+    """The folders a program's entry points into: its install folder, those of its icon and of its uninstaller."""
+    folders = [program.location]
+    if program.icon:
+        folders.append(os.path.dirname(program.icon[0]))
+    uninstaller = command_program(program.uninstall)
+    if uninstaller and os.path.isabs(uninstaller) and "msiexec" not in uninstaller.lower():
+        folders.append(os.path.dirname(uninstaller))
+    return [folder for folder in dict.fromkeys(folders) if folder]
+
+
 def find_leftovers(program, others=()):
     """What the program left after its uninstaller ran: [{"kind": "folder"|"file"|"key"|"value", "path", "name",
     "size"}]. others are the programs still installed: their folders are never offered."""
     names, publisher = program_names(program, others), compact(program.publisher.split(",")[0])
-    other_locations = [p.location for p in others if p.location and p.key != program.key]
+    others = [p for p in others if p.key != program.key]
+    # Many entries, most Windows Installer ones, name no install folder: their icon and uninstaller tell it
+    other_locations = [folder for p in others for folder in _own_folders(p)]
     found, seen = [], set()
 
     def add(kind, path, name="", size=0):
@@ -563,17 +641,16 @@ def find_leftovers(program, others=()):
             found.append({"kind": kind, "path": path, "name": name, "size": size})
 
     # The install folder, and the folders the entry points into, when they are still there
-    folders = {program.location}
-    if program.icon:
-        folders.add(os.path.dirname(program.icon[0]))
-    uninstaller = command_program(program.uninstall)
-    if uninstaller and os.path.isabs(uninstaller) and "msiexec" not in uninstaller.lower():
-        folders.add(os.path.dirname(uninstaller))
+    folders = _own_folders(program)
     # The folder must carry the program's own name (or its publisher's): an entry that names a folder of a whole
     # disk or a library of games is not trusted
     own = {name for name in (compact(program.name), publisher) if _usable(name)}
+    # An update often comes as a new entry of the same name in the same folder. When it does not say where it is, the
+    # folder may be the one it lives in now
+    if any(compact(p.name) == compact(program.name) and not program_location(p) for p in others):
+        own = set()
     for folder in folders:
-        if folder and _local(folder) and os.path.isdir(folder) and compact(os.path.basename(folder)) in own \
+        if _local(folder) and os.path.isdir(folder) and compact(os.path.basename(folder)) in own \
                 and not protected_folder(folder, other_locations):
             add("folder", folder, size=folder_size(folder))
     # Folders named after the program where programs keep their files and settings, directly or in a folder of
@@ -629,18 +706,18 @@ def find_leftovers(program, others=()):
                     if not protected_key(f"{vendor}\\{child}"):
                         add("key", f"{vendor}\\{child}")
     # Startup entries and App Paths that start the program's files, which are gone
-    removed = [f["path"] for f in found if f["kind"] == "folder"] + [p for p in folders if p]
+    removed = [f["path"] for f in found if f["kind"] == "folder"] + folders
     for key in RUN_KEYS:
         for name, data in _values(key):
             target = command_program(data) if isinstance(data, str) else ""
             if target and (_inside(target, removed) or compact(name) in names) and _local(target) \
-                    and not os.path.exists(target):
+                    and _gone(target):
                 add("value", key, name)
     for root in APP_PATHS:
         for child in _subkey_names(root):
             target = engine.read_value(f"{root}\\{child}", "")
             target = command_program(target[0]) if target and isinstance(target[0], str) else ""
-            if target and _inside(target, removed) and _local(target) and not os.path.exists(target):
+            if target and _inside(target, removed) and _local(target) and _gone(target):
                 add("key", f"{root}\\{child}")
     # A folder inside another one found is removed with it
     folders_found = [_norm(f["path"]) for f in found if f["kind"] == "folder"]
@@ -700,7 +777,7 @@ def _shortcut_target(path):
 def _dead_shortcut(path):
     """Whether a shortcut points to a file that no longer exists."""
     target = _shortcut_target(path)
-    return bool(target) and os.path.isabs(target) and _local(target) and not os.path.exists(target)
+    return bool(target) and os.path.isabs(target) and _local(target) and _gone(target)
 
 
 # --- Programs removed without SimpleTool ---

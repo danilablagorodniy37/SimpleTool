@@ -248,16 +248,6 @@ def _read_json(path):
         return None
 
 
-def _write_json(path, data):
-    """Writes the file atomically: after a crash or power loss it holds the old data or the new, never part of it."""
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-
-
 def load_config():
     """Settings from limiter.json. A missing or wrong value falls back to its default, a broken rule is dropped."""
     config = default_config()
@@ -290,7 +280,7 @@ def load_config():
 
 
 def save_config(config):
-    _write_json(config_path(), config)
+    engine.write_json(config_path(), config)
 
 
 # --- Limiter ---
@@ -360,7 +350,7 @@ class Limiter:
         caps = [{"pid": pid, "created": created} for pid, (_, _, created) in sorted(self.capped.items())]
         if caps != self._saved_caps:
             try:
-                _write_json(caps_path(), {"caps": caps})
+                engine.write_json(caps_path(), {"caps": caps})
                 self._saved_caps = caps
             except OSError:
                 pass  # tried again after the next cycle

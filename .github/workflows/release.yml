@@ -46,6 +46,12 @@ jobs:
       - name: Release notes
         run: python tools/release_notes.py $env:VERSION dist/SimpleTool.exe dist/release-notes.md
 
+      # For the update inside SimpleTool when the website cannot pass on GitHub's own digest of the exe
+      - name: Checksum
+        run: >-
+          "$((Get-FileHash dist/SimpleTool.exe -Algorithm SHA256).Hash.ToLower())  SimpleTool.exe" |
+          Out-File -Encoding ascii dist/SimpleTool.exe.sha256
+
       - name: Provenance attestation
         uses: actions/attest-build-provenance@v2
         with:
@@ -58,6 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create $env:GITHUB_REF_NAME dist/SimpleTool.exe dist/THIRD-PARTY-NOTICES.txt
+          dist/SimpleTool.exe.sha256
           --verify-tag --title "SimpleTool $env:VERSION beta" --notes-file dist/release-notes.md
 
       - name: The website shows the same terms of use

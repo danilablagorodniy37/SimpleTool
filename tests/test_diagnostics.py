@@ -1370,15 +1370,20 @@ class LiveReadings(unittest.TestCase):
         """A window that stops handling messages: Windows marks it after five seconds, the watch names the program
         once (not the ghost copy the desktop manager draws) and reads what it waits for."""
         code = ("import tkinter, time; r = tkinter.Tk(); r.title('SimpleTool test: frozen window'); r.update(); "
-                "time.sleep(14)")
-        child = subprocess.Popen([sys.executable, "-c", code])
+                "print('shown', flush=True); time.sleep(60)")
+        child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
         try:
-            time.sleep(7)
-            hung = diagnostics.hung_windows()
-            self.assertEqual([title for pid, _, title in hung if pid == child.pid], ["SimpleTool test: frozen window"])
+            self.assertEqual(child.stdout.readline().strip(), "shown")
+            # Five seconds after the last message, longer on a busy test machine
+            end, titles = time.monotonic() + 30, []
+            while not titles and time.monotonic() < end:
+                time.sleep(0.5)
+                titles = [title for pid, _, title in diagnostics.hung_windows() if pid == child.pid]
+            self.assertEqual(titles, ["SimpleTool test: frozen window"])
             watched = diagnostics.watch(2)
         finally:
-            child.wait(timeout=20)
+            child.kill()
+            child.communicate(timeout=20)
         episodes = [e for e in watched["episodes"] if e["pid"] == child.pid]
         self.assertEqual(len(episodes), 1)
         self.assertEqual(episodes[0]["name"], os.path.basename(sys.executable).lower())
