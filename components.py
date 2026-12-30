@@ -15,6 +15,7 @@ import json
 import os
 import re
 import struct
+import time
 import winreg
 
 import programs
@@ -497,9 +498,11 @@ def missing_libraries(exe, tree, system, cache):
     return missing, found, first
 
 
-def scan(report=lambda done, total: None, system=None, where=None):
+def scan(report=lambda done, total: None, system=None, where=None, limit=None):
     """{"missing": [Component], "installed": [Component], "programs": how many folders and programs were looked at,
-    "files": how many exe files}. Reading the folders takes from seconds to a minute: call it in the background."""
+    "files": how many exe files, "partial": whether the time ran out}. Reading the folders takes from seconds to a
+    few minutes on a hard disk: call it in the background. limit: seconds after which the rest is left out."""
+    until = time.monotonic() + limit if limit else float("inf")
     system = system or System()
     folders, single = where or places()
     missing, installed = {}, {}
@@ -528,6 +531,8 @@ def scan(report=lambda done, total: None, system=None, where=None):
     framework35 = framework35_installed()
     total = len(folders) + len(single)
     for index, (folder, title) in enumerate(folders):
+        if time.monotonic() > until:
+            break
         report(index, total)
         tree = _Tree(folder, roots - {os.path.normcase(folder)})
         for exe in tree.exes:
@@ -565,7 +570,7 @@ def scan(report=lambda done, total: None, system=None, where=None):
     report(total, total)
     return {"missing": sorted(missing.values(), key=lambda c: (-len(c.users), c.name)),
             "installed": sorted((c for c in installed.values() if c.key not in missing), key=lambda c: c.name),
-            "programs": total, "files": files}
+            "programs": total, "files": files, "partial": time.monotonic() > until}
 
 
 def present(system):

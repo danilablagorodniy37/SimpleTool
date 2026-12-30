@@ -15,6 +15,7 @@ import diagnostics
 import i18n
 import winget
 import winupdate
+from tests.test_diagnostics import CARD, GB, MB, NOW, healthy, render_all, verdict
 
 
 def program(libraries=(), bits=64, managed=""):
@@ -118,6 +119,15 @@ class Components(Folder):
     def test_a_programs_own_library_says_nothing(self):
         self.put("Game/game.exe", program(["fmod64.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "xinput1_4.dll"]))
         self.assertEqual(self.missing(), {})
+
+    def test_the_time_runs_out(self):
+        self.put("Game/game.exe", program(["msvcr100.dll"]))
+        system = components.System(os.path.join(self.tmp, "Windows"), "", {})
+        with mock.patch.object(components, "present", lambda system: []), \
+                mock.patch.object(components.time, "monotonic", mock.Mock(side_effect=range(0, 1000, 100))):
+            found = components.scan(system=system, where=([(self.game, "Game")], []), limit=50)
+        self.assertEqual((found["missing"], found["partial"]), ([], True))
+        self.assertFalse(self.scan()["partial"])
 
     def test_installers_are_not_programs(self):
         for path in ("Game/unins000.exe", "Game/_CommonRedist/tool.exe", "Game/redist/tool.exe", "Game/UpdateHelper.exe"):
@@ -366,6 +376,96 @@ class Environment(Folder):
         self.assertTrue(found["java"]["works"])
         self.assertEqual(found["temp"], [("TEMP", os.path.join(self.tmp, "no-temp"))])
         self.assertFalse(found["system32"])
+
+
+class Verdicts(unittest.TestCase):
+    """What Troubleshooting says about the facts of the seven checks of 0.17."""
+
+    def check(self, check, **facts):
+        finding = verdict(check, **facts)
+        if finding:
+            render_all([finding])
+        return finding and (finding.severity, finding.line)
+
+    def test_resizable_bar(self):
+        self.assertEqual(self.check("resizable_bar", memory_windows={CARD: 16 * GB}), ("ok", "bar_on"))
+        self.assertEqual(self.check("resizable_bar", memory_windows={CARD: 256 * MB}), ("info", "bar_off"))
+        for name in ("Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) A370M Graphics"):
+            self.assertEqual(self.check("resizable_bar", memory_windows={name: 256 * MB}), ("warning", "bar_off"), name)
+        for name in ("NVIDIA GeForce RTX 2070", "Quadro RTX 4000", "NVIDIA GeForce GTX 1060", "AMD Radeon RX 580",
+                     "Intel(R) Arc(TM) Graphics", "Intel(R) UHD Graphics 770"):
+            self.assertIsNone(self.check("resizable_bar", memory_windows={name: 256 * MB}), name)
+        self.assertIsNone(self.check("resizable_bar", memory_windows={CARD: None}), "not read: nothing to say")
+        self.assertEqual(self.check("resizable_bar", memory_windows=None)[0], "unknown")
+
+    def test_gpu_scheduling(self):
+        self.assertEqual(self.check("gpu_scheduling", gpu_scheduling={"NVIDIA GeForce RTX 4070": (True, False)}),
+                         ("warning", "scheduling_needed"))
+        self.assertEqual(self.check("gpu_scheduling", gpu_scheduling={"AMD Radeon RX 6800": (True, False)}),
+                         ("info", "scheduling_off"))
+        self.assertIsNone(self.check("gpu_scheduling", gpu_scheduling={"Old card": (False, False)}))
+
+    def test_link_speed(self):
+        card = {"name": "Card", "value": 6, "set": "1.0 Gbps Full Duplex", "fastest": "2.5 Gbps", "best": 2500}
+        self.assertEqual(self.check("link_speed", link_speeds=[card]), ("info", "link_forced"))
+        self.assertEqual(self.check("link_speed", link_speeds=[dict(card, value=4, set="100 Mbps")])[0], "warning")
+        self.assertIsNone(self.check("link_speed", link_speeds=[]))
+
+    def test_components(self):
+        runtime = components.Component("dotnet-desktop-6", "x64")
+        runtime.add("Game", "a.exe", "6.0.0")
+        directx = components.Component("directx")
+        directx.add("One", "a.exe", "d3dx9_43.dll")
+        directx.add("Two", "b.exe", "d3dx9_43.dll")
+        found = {"missing": [runtime, directx], "installed": [], "programs": 3, "files": 9}
+        finding = verdict("missing_components", components=found)
+        self.assertEqual((finding.severity, finding.params["n"], finding.actions), ("warning", 2, ["packages"]))
+        self.assertEqual([line for line, _ in finding.items], ["item_component", "item_component_more"])
+        render_all([finding])
+        self.assertEqual(self.check("missing_components", components=dict(found, missing=[], partial=True)),
+                         ("ok", "components_partial"))
+
+    def test_environment(self):
+        fine = healthy()["environment"]
+        folder = {"path": "Q:\\Tool", "user": True, "again": False, "state": "missing"}
+
+        def check(**facts):
+            finding = verdict("environment", environment=dict(fine, **facts))
+            render_all([finding])
+            return finding.severity, [line for line, _ in finding.items]
+
+        self.assertEqual(check(system32=False), ("problem", ["item_path_system"]))
+        self.assertEqual(check(extensions=[".COM"]), ("problem", ["item_pathext"]))
+        self.assertEqual(check(temp=[("TEMP", "Q:\\no")]), ("problem", ["item_temp_missing"]))
+        self.assertEqual(check(length=9000), ("warning", ["item_path_long"]))
+        self.assertEqual(check(folders=[folder, dict(folder, again=True)]),
+                         ("info", ["item_path_missing", "item_path_again"]))
+        self.assertEqual(check(folders=[dict(folder, state="ok", again=True)]), ("ok", []), "repeats alone do no harm")
+        java = {"home": "J", "works": True, "home_version": "21.0.5", "path": "P", "path_version": "17.0.1"}
+        self.assertEqual(check(java=java), ("info", ["item_java_differs"]))
+        self.assertEqual(check(java=dict(java, path_version="21.0.1")), ("ok", []))
+        self.assertEqual(check(java=dict(java, works=False)), ("warning", ["item_java_missing"]))
+
+    def test_versions(self):
+        versions = [("7-Zip 24.09 (x64)", "24.09"), ("WinRAR 7.01 (64-bit)", "7.01.0"), ("MySQL Server 8.0", "8.0.40")]
+        finding = verdict("vulnerable_programs", program_versions=versions)
+        self.assertEqual((finding.severity, finding.line), ("problem", "vulnerable_attacked_one"))
+        self.assertEqual([line for line, _ in finding.items], ["item_vulnerable_attacked", "item_vulnerable"])
+        self.assertEqual(self.check("vulnerable_programs", program_versions=versions[:1]), ("warning", "vulnerable_found"))
+        self.assertEqual(self.check("vulnerable_programs", program_versions=versions[2:]), ("ok", "vulnerable_ok"))
+        late = datetime.datetime.combine(datetime.date(2027, 1, 1), NOW.time(), NOW.tzinfo)
+        old = components.Component("dotnet-desktop-6", "x64", "6.0.36")
+        old.add("Game", "a.exe", "6.0.36")
+        finding = verdict("ended_programs", program_versions=versions, now=late,
+                          components={"missing": [], "installed": [old], "programs": 1, "files": 1})
+        self.assertEqual([line for line, _ in finding.items], ["item_ended", "item_ended_used"])
+        render_all([finding])
+
+    def test_this_pc_can_be_read(self):
+        self.assertIsInstance(diagnostics.gpu_scheduling(), dict)
+        self.assertIsInstance(diagnostics.link_speeds(), list)
+        self.assertTrue(diagnostics.environment()["system32"])
+        self.assertIsNone(diagnostics.memory_window("NO\\SUCH\\DEVICE"))
 
 
 if __name__ == "__main__":

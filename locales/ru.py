@@ -2495,6 +2495,7 @@ TEXTS = {
         "link_forced": "{name}: скорость задана вручную — {set}",
         "item_link_speed": "{name}: задано {set}, карта умеет {fastest}",
         "components_ok": "Всё на месте; прочитано файлов программ: {files}",
+        "components_partial": "В прочитанных за отведённое время файлах программ ({files}) всё на месте; страница «Пакеты» прочитает все",
         "components_missing": "Компонентов, которые нужны программам, но не установлены: {n}",
         "item_component": "{name} — требуется для {program}",
         "item_component_more": "{name} — требуется для {program} и ещё {n}",

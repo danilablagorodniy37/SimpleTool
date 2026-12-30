@@ -2408,6 +2408,7 @@ TEXTS = {
         "link_forced": "{name}: the speed is set by hand to {set}",
         "item_link_speed": "{name}: set to {set}, the card can do {fastest}",
         "components_ok": "Nothing is missing; program files read: {files}",
+        "components_partial": "Nothing is missing in the {files} program files read in time; the Packages page reads all of them",
         "components_missing": "Components that programs need and this PC lacks: {n}",
         "item_component": "{name} is needed by {program}",
         "item_component_more": "{name} is needed by {program} and {n} more",

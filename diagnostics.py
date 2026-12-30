@@ -912,12 +912,15 @@ NETWORK_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc
 def link_speeds():
     """[{name, set, fastest}] of the wired network cards whose speed is set by hand instead of agreed with the router:
     the names of the speed set and of the fastest one the card offers."""
-    found = []
+    found, cfgmgr = [], _cfgmgr()
     for subkey in _subkeys(winreg.HKEY_LOCAL_MACHINE, NETWORK_CLASS):
         path = rf"HKLM\{NETWORK_CLASS}\{subkey}"
         value = _read(path, "*SpeedDuplex")
         if not isinstance(value, str) or not value.isdigit() or int(value) == 0:
             continue  # 0 is "Auto negotiation" with every driver (Microsoft's standard keyword)
+        instance = _read(path, "DeviceInstanceID")
+        if not isinstance(instance, str) or _devnode(cfgmgr, instance) is None:
+            continue  # settings of a card that is not in this PC any more
         names = {int(name): text for name, text in _values(winreg.HKEY_LOCAL_MACHINE, rf"{NETWORK_CLASS}\{subkey}"
                                                            r"\Ndi\Params\*SpeedDuplex\enum")
                  if name.isdigit() and isinstance(text, str)}
@@ -3675,7 +3678,7 @@ def gather(report=lambda step: None, api=None, live=True, component_folders=()):
     read("kernel_dumps", kernel_dumps)
     read("vc_runtime", vc_runtime)
     read("environment", environment)
-    read("components", lambda: components.scan(where=components.places(extra=component_folders)))
+    read("components", lambda: components.scan(where=components.places(extra=component_folders), limit=COMPONENTS_LIMIT))
     report("stability")
     read("restart_pending", restart_pending)
     read("update_settings", update_settings)
@@ -4087,9 +4090,9 @@ def check_gpu_preference(facts):
 
 
 # Graphics cards that can show the processor all of their memory (Resizable BAR, Smart Access Memory)
-RESIZABLE_BAR = re.compile(r"\bRTX [345]0\d\d\b|\bRX (6[3-9]|7[4-9]|90)\d\d\b|\bArc\b.*\b[AB]\d{3}\b", re.IGNORECASE)
-ARC = re.compile(r"\bArc\b.*\b[AB]\d{3}\b", re.IGNORECASE)
-FRAME_GENERATION = re.compile(r"\bRTX [45]0\d\d\b", re.IGNORECASE)  # DLSS Frame Generation needs GPU scheduling
+RESIZABLE_BAR = re.compile(r"\bGeForce RTX [345]0[5-9]0\b|\bRX (6[3-9]|7[4-9]|90)\d\d\b|\bArc\b.*\b[AB]\d{3}M?\b", re.IGNORECASE)
+ARC = re.compile(r"\bArc\b.*\b[AB]\d{3}M?\b", re.IGNORECASE)
+FRAME_GENERATION = re.compile(r"\bGeForce RTX [45]0[5-9]0\b", re.IGNORECASE)  # DLSS Frame Generation needs GPU scheduling
 
 
 def check_resizable_bar(facts):
@@ -4138,13 +4141,17 @@ def check_link_speed(facts):
     return Finding("link_speed", severity, "link_forced", {"name": card["name"], "set": card["set"]}, items, ["devices"])
 
 
+COMPONENTS_LIMIT = 90  # seconds: hundreds of programs on a hard disk; the Packages page reads all of them
+
+
 def check_missing_components(facts):
     found = facts.get("components")
     if found is None:
         return unknown("missing_components")
     params = {"files": found["files"], "programs": found["programs"]}
     if not found["missing"]:
-        return Finding("missing_components", "ok", "components_ok", params, actions=["packages"])
+        return Finding("missing_components", "ok", "components_partial" if found.get("partial") else "components_ok",
+                       params, actions=["packages"])
     items = []
     for component in found["missing"]:
         users = sorted(component.users)
