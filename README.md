@@ -17,8 +17,9 @@ in each version is in the [changelog](CHANGELOG.md).
 
 SimpleTool asks blagotech.uk for the number of the latest version once a day (this can be turned off) and when you
 press **Check for updates** in the **Help** menu at the top of the window. The other things that go online are the
-buttons of the [Packages](#packages) page and the connection test of Troubleshooting. The same menu has **What's new** (also shown once after an update) and **Report a problem**: bug reports go to
-service@blagotech.uk with the PC's specifications filled in.
+buttons of the [Packages](#packages) page and the connection test of Troubleshooting. The same menu has
+**What's new** (also shown once after an update) and **Report a problem**: bug reports go to service@blagotech.uk
+with the PC's specifications filled in.
 
 The interface is in English, Russian and Ukrainian, with three colour themes (Navy, Midnight and
 Light). SimpleTool picks the language of Windows; switch language and theme in the top right corner.
